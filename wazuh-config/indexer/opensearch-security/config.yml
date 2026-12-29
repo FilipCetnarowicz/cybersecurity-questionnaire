@@ -1,0 +1,24 @@
+# Plik docelowy: /etc/wazuh-indexer/opensearch-security/config.yml
+# Aplikowany za pomocą securityadmin.sh po uzupełnieniu sekretów zgodnie z docs/SECRETS.md
+---
+_meta:
+  type: "config"
+  config_version: 2
+
+config:
+  dynamic:
+    http:
+      anonymous_auth_enabled: false
+    authc:
+      basic_internal_auth_domain:
+        description: "Wbudowana baza użytkowników OpenSearch Security"
+        http_enabled: true
+        transport_enabled: true
+        order: 0
+        http_authenticator:
+          type: basic
+          challenge: true
+        authentication_backend:
+          type: intern
+    authz:
+      {}

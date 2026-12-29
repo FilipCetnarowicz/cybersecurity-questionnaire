@@ -1,0 +1,106 @@
+name: "IssueOps: Generate IaC Configuration PR"
+
+on:
+  issues:
+    types: [opened]
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+
+jobs:
+  generate-iac-pr:
+    name: "Generate & Validate IaC Bundle (Owner Only)"
+    # Twarda blokada bezpieczeństwa: uruchamia się wyłącznie dla właściciela repozytorium
+    if: >-
+      github.actor == github.repository_owner &&
+      github.event.issue.user.login == github.repository_owner &&
+      (contains(github.event.issue.title, '-config]') || contains(github.event.issue.body, 'QUESTIONNAIRE_PAYLOAD_V1:'))
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install validation toolchain (xmllint, shellcheck, PyYAML, jq)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libxml2-utils shellcheck python3-yaml jq
+
+      - name: Generate IaC files from Issue payload
+        env:
+          ISSUE_TITLE: ${{ github.event.issue.title }}
+          ISSUE_BODY: ${{ github.event.issue.body }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+        run: |
+          set -euo pipefail
+          TOOL="wazuh"
+          if [[ "${ISSUE_TITLE}" =~ \[([a-z0-9_-]+)-config\] ]]; then
+            TOOL="${BASH_REMATCH[1]}"
+          fi
+          echo "TOOL=${TOOL}" >> "${GITHUB_ENV}"
+
+          printf '%s\n' "${ISSUE_BODY}" > /tmp/issue-body.txt
+          node .github/scripts/generate.js \
+            --tool "${TOOL}" \
+            --issue-body-file /tmp/issue-body.txt \
+            --summary-file /tmp/pr-summary.md
+
+      - name: Validate generated configuration (XML, Wazuh 5.0 schema, YAML, JSON, Python, ShellCheck, Secrets)
+        run: |
+          bash .github/scripts/validate-output.sh "${GITHUB_WORKSPACE}/${TOOL}-config"
+
+      - name: Open Pull Request with diff and close Issue
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+          REPO_FULL: ${{ github.repository }}
+          BASE_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          if [[ -z "$(git status --porcelain "${TOOL}-config/")" ]]; then
+            gh issue comment "${ISSUE_NUMBER}" -R "${REPO_FULL}" \
+              --body "Przesłany profil odpowiedzi jest w 100% identyczny z aktualną zawartością katalogu \`${TOOL}-config/\` na gałęzi \`${BASE_BRANCH}\` — brak różnic do utworzenia Pull Requesta. Zamykam zgłoszenie."
+            gh issue close "${ISSUE_NUMBER}" -R "${REPO_FULL}" --reason completed
+            exit 0
+          fi
+
+          BRANCH_NAME="iac/${TOOL}-issue-${ISSUE_NUMBER}"
+          git checkout -b "${BRANCH_NAME}"
+          git add "${TOOL}-config/"
+          git commit -m "chore(${TOOL}): wygeneruj konfigurację IaC ze zgłoszenia #${ISSUE_NUMBER}"
+          git push -u origin "${BRANCH_NAME}" --force
+
+          {
+            cat /tmp/pr-summary.md
+            echo ""
+            echo "---"
+            echo "Wygenerowano automatycznie przez IssueOps na podstawie zgłoszenia #${ISSUE_NUMBER}."
+          } > /tmp/pr-full-body.md
+
+          PR_TITLE="chore(${TOOL}): aktualizacja konfiguracji IaC (Issue #${ISSUE_NUMBER})"
+          PR_URL="$(gh pr create -R "${REPO_FULL}" \
+            --base "${BASE_BRANCH}" \
+            --head "${BRANCH_NAME}" \
+            --title "${PR_TITLE}" \
+            --body-file /tmp/pr-full-body.md || \
+            gh api -X POST "repos/${REPO_FULL}/pulls" \
+              -f title="${PR_TITLE}" \
+              -f head="${BRANCH_NAME}" \
+              -f base="${BASE_BRANCH}" \
+              -F body=@/tmp/pr-full-body.md --jq .html_url)"
+
+          gh issue comment "${ISSUE_NUMBER}" -R "${REPO_FULL}" \
+            --body "Konfiguracja \`${TOOL}-config/\` przeszła pełną walidację CI (\`xmllint\`, YAML/JSON, \`shellcheck\`, brak jawnych sekretów). Utworzono Pull Request do przeglądu diffa: ${PR_URL}"
+          gh issue close "${ISSUE_NUMBER}" -R "${REPO_FULL}" --reason completed

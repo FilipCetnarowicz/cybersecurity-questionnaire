@@ -1,0 +1,45 @@
+{
+  "policy": {
+    "description": "Polityka retencji ISM dla surowych znormalizowanych zdarzeń wazuh-events-v5-* (14 dni pod pentest)",
+    "default_state": "hot_events",
+    "states": [
+      {
+        "name": "hot_events",
+        "actions": [
+          {
+            "rollover": {
+              "min_primary_shard_size": "10gb",
+              "min_index_age": "1d"
+            }
+          }
+        ],
+        "transitions": [
+          {
+            "state_name": "delete_events",
+            "conditions": {
+              "min_index_age": "14d"
+            }
+          }
+        ]
+      },
+      {
+        "name": "delete_events",
+        "actions": [
+          {
+            "delete": {}
+          }
+        ],
+        "transitions": []
+      }
+    ],
+    "ism_template": [
+      {
+        "index_patterns": [
+          "wazuh-events-v5-*",
+          ".ds-wazuh-events-v5-*"
+        ],
+        "priority": 200
+      }
+    ]
+  }
+}

@@ -1,0 +1,12 @@
+{
+  "roles": [
+    {
+      "name": "soc_tier2_analyst_api",
+      "description": "Rola analityka SOC — odczyt stanu agentów, grup, MITRE i klastra bez zmian konfiguracji"
+    },
+    {
+      "name": "pentest_purple_auditor_api",
+      "description": "Rola audytora Purple Team do porównania wyników detekcji podczas pentestu (ściśle Read-Only)"
+    }
+  ]
+}

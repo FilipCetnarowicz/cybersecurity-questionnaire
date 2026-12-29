@@ -1,0 +1,7 @@
+{
+  "persistent": {
+    "plugins.content_manager.catalog.sync_interval": "60m",
+    "plugins.content_manager.catalog.create_detectors": true,
+    "plugins.content_manager.security_analytics.detector_interval": "1m"
+  }
+}

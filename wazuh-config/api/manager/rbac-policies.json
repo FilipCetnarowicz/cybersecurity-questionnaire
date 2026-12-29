@@ -1,0 +1,41 @@
+{
+  "policies": [
+    {
+      "name": "soc_tier2_readonly_policy",
+      "policy": {
+        "actions": [
+          "agent:read",
+          "group:read",
+          "cluster:read",
+          "cluster:status",
+          "mitre:read",
+          "sca:read",
+          "syscheck:read",
+          "syscollector:read",
+          "vulnerability:read"
+        ],
+        "resources": [
+          "*:*:*"
+        ],
+        "effect": "allow"
+      }
+    },
+    {
+      "name": "pentest_auditor_readonly_policy",
+      "policy": {
+        "actions": [
+          "agent:read",
+          "group:read",
+          "mitre:read",
+          "sca:read",
+          "syscheck:read",
+          "vulnerability:read"
+        ],
+        "resources": [
+          "*:*:*"
+        ],
+        "effect": "allow"
+      }
+    }
+  ]
+}

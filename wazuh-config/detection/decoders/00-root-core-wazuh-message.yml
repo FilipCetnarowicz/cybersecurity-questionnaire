@@ -1,0 +1,16 @@
+# Wazuh 5.0 Root Decoder dla przestrzeni Custom (integracja: custom-core)
+name: "decoder/core-wazuh-message/0"
+metadata:
+  author: "SecOps Team (wazuh5-pentest-bench)"
+  date: "2026-12-28T00:00:00Z"
+  modified: "2026-12-28T00:00:00Z"
+  title: "Wazuh 5.0 Custom Space Root Message Decoder"
+  description: "Dekoder bazowy parsujący ładunek JSON oraz przekazujący zdarzenia tekstowe do dekoderów potomnych WCS."
+  documentation: ""
+  references:
+    - "https://documentation.wazuh.com/current/user-manual/data-analysis/decoders.html"
+  supports: []
+normalize:
+  - map:
+      - _tmp_json: "parse_json($event.original)"
+enabled: true

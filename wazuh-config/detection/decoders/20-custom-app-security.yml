@@ -1,0 +1,25 @@
+# Dekoder potomny WCS dla wewnętrznych zdarzeń bezpieczeństwa aplikacji JSON (integracja: corp-pentest-custom)
+name: "decoder/corp-app-auth/0"
+metadata:
+  author: "SecOps Team (wazuh5-pentest-bench)"
+  date: "2026-12-28T00:00:00Z"
+  modified: "2026-12-28T00:00:00Z"
+  title: "Corporate Application JSON Security Audit Decoder"
+  description: "Mapuje zdarzenia uwierzytelniania i autoryzacji aplikacji wewnętrznych z _tmp_json na pola WCS."
+  documentation: ""
+  references: []
+  supports: []
+parents:
+  - "decoder/core-wazuh-message/0"
+check:
+  - _tmp_json.app_event: "exists()"
+normalize:
+  - map:
+      - event.category: "array_append(authentication)"
+      - event.dataset: "corp-app-auth"
+      - event.kind: "event"
+      - event.action: "$_tmp_json.app_event"
+      - event.outcome: "$_tmp_json.outcome"
+      - user.name: "$_tmp_json.username"
+      - source.ip: "$_tmp_json.client_ip"
+enabled: true

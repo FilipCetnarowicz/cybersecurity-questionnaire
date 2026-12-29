@@ -1,0 +1,6 @@
+# Plik docelowy: /etc/cron.d/wazuh5-config-backup
+# Codzienny backup konfiguracji /etc/wazuh-* oraz kluczy Root CA z uprawnieniami 0600 root:root
+SHELL=/bin/bash
+PATH=/usr/local/sbin:/usr/local/bin:/sbin:/bin:/usr/sbin:/usr/bin
+
+15 2 * * * root install -d -m 0700 /var/backups/wazuh-etc && umask 077 && tar -czf /var/backups/wazuh-etc/wazuh5-etc-$(date +\%F).tar.gz /etc/wazuh-manager /etc/wazuh-indexer /etc/wazuh-dashboard /var/wazuh-manager/api/configuration/api.yaml 2>/dev/null && find /var/backups/wazuh-etc -name 'wazuh5-etc-*.tar.gz' -mtime +14 -delete

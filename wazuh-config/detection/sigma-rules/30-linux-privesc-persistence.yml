@@ -1,0 +1,59 @@
+# Wazuh 5.0 Sigma Rule — Eskalacja uprawnień i persystencja na serwerach Linux
+logsource:
+  product: linux
+tags:
+  - attack.privilege-escalation
+  - attack.persistence
+  - attack.t1548.003
+  - attack.t1098.004
+level: high
+status: stable
+enabled: true
+detection:
+  condition: critical_auth_file_modified or suspicious_privesc_cmd
+  critical_auth_file_modified:
+    file.path|contains:
+      - "/etc/sudoers"
+      - "/root/.ssh/authorized_keys"
+      - "/etc/crontab"
+      - "/etc/systemd/system/"
+      - "/etc/ld.so.preload"
+  suspicious_privesc_cmd:
+    process.command_line|contains:
+      - "chmod +s "
+      - "chmod 4755 "
+      - "usermod -aG sudo"
+      - "NOPASSWD:ALL"
+      - "chattr +i "
+falsepositives:
+  - Zaplanowane zmiany administracyjne i zarządzanie kluczami SSH
+metadata:
+  title: "Pentest Linux — Persystencja (authorized_keys / systemd / ld.so.preload) lub eskalacja SUID/sudoers"
+  author: "SecOps Pentest Benchmark"
+  description: >-
+    Wykrywa modyfikacje plików autoryzacji i autostartu oraz nadawanie bitu SUID lub uprawnień NOPASSWD w sudoers.
+  references:
+    - "https://attack.mitre.org/techniques/T1098/004/"
+    - "https://attack.mitre.org/techniques/T1548/003/"
+  documentation: ""
+  supports:
+    - ""
+  mitre:
+    tactic:
+      id:
+        - TA0003
+        - TA0004
+      name:
+        - Persistence
+        - Privilege Escalation
+    technique:
+      id:
+        - T1098.004
+        - T1548.003
+      name:
+        - "Account Manipulation: SSH Authorized Keys"
+        - "Abuse Elevation Control Mechanism: Sudo and Sudo Caching"
+  compliance:
+    pci_dss:
+      - "10.2.5"
+      - "11.5"

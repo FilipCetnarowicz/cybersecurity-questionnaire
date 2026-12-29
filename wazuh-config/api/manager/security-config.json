@@ -1,0 +1,4 @@
+{
+  "auth_token_exp_timeout": 600,
+  "rbac_mode": "white"
+}

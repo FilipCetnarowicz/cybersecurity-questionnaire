@@ -1,0 +1,14 @@
+# Plik docelowy: /etc/wazuh-indexer/opensearch-security/internal_users.yml
+# UWAGA BEZPIECZEŃSTWA: Żadne jawne hasła ani prawdziwe hashe nie są przechowywane w repozytorium Git.
+# Skrypt hash.sh w procedurze docs/SECRETS.md generuje docelowe hashe bcrypt bezpośrednio na hoście Ubuntu.
+---
+_meta:
+  type: "internalusers"
+  config_version: 2
+
+pentest_auditor:
+  hash: "__REPLACE_WITH_BCRYPT_HASH_VIA_SECRETS_MD__"
+  reserved: false
+  backend_roles:
+    - "pentest_auditor"
+  description: "Konto tylko-do-odczytu dla zespołu Purple Team / porównania wyników pentestu"

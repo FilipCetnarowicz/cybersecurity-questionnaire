@@ -1,0 +1,33 @@
+# Plik docelowy (1:1): /etc/wazuh-dashboard/opensearch_dashboards.yml
+# Wazuh Dashboard 5.0 (OpenSearch Dashboards 3.x) — konfiguracja ujednolicona z wazuh_core.hosts
+
+server.host: "10.20.30.10"
+server.port: 443
+server.ssl.enabled: true
+server.ssl.key: "/etc/wazuh-dashboard/certs/dashboard-key.pem"
+server.ssl.certificate: "/etc/wazuh-dashboard/certs/dashboard.pem"
+server.ssl.supportedProtocols: ["TLSv1.3", "TLSv1.2"]
+
+opensearch.hosts: ["https://localhost:9200"]
+opensearch.ssl.verificationMode: full
+opensearch.ssl.certificateAuthorities: ["/etc/wazuh-dashboard/certs/indexer-ca.pem"]
+opensearch.requestHeadersAllowlist: ["securitytenant", "Authorization"]
+
+opensearch_security.multitenancy.enabled: false
+opensearch_security.readonly_mode.roles: ["kibana_read_only"]
+opensearch_security.cookie.secure: true
+opensearch_security.cookie.isSameSite: "Strict"
+opensearch_security.session.ttl: 7200000
+opensearch_security.session.keepalive: true
+
+telemetry.enabled: false
+telemetry.optIn: false
+
+# Natywne połączenie Wazuh 5.0 Dashboard -> Wazuh Manager API (zastępuje dawny wazuh.yml)
+wazuh_core.hosts:
+  default:
+    url: https://localhost
+    port: 55000
+    username: wazuh-internal-client
+    run_as: false
+    ca: '/etc/wazuh-dashboard/certs/manager-ca.pem'

@@ -1,0 +1,59 @@
+# Plik docelowy (1:1): /etc/wazuh-indexer/opensearch.yml
+# Silnik: Wazuh Indexer 5.0 (OpenSearch 3.6+) na Ubuntu 26.04 LTS
+# Bezpośredni dostęp wychodzący HTTPS dla synchronizacji Wazuh CTI
+
+network.host: "127.0.0.1"
+node.name: "indexer-01"
+cluster.name: "wazuh-pentest-indexer"
+cluster.initial_cluster_manager_nodes:
+  - "indexer-01"
+
+bootstrap.memory_lock: true
+path.data: /var/lib/wazuh-indexer
+path.logs: /var/log/wazuh-indexer
+path.repo: ["/var/backups/wazuh-snapshots"]
+
+# Kryptografia TLS 1.3 / mTLS węzła Wazuh Indexer
+plugins.security.ssl.http.enabled: true
+plugins.security.ssl.http.pemcert_filepath: /etc/wazuh-indexer/certs/indexer.pem
+plugins.security.ssl.http.pemkey_filepath: /etc/wazuh-indexer/certs/indexer-key.pem
+plugins.security.ssl.http.pemtrustedcas_filepath: /etc/wazuh-indexer/certs/root-ca.pem
+plugins.security.ssl.http.enabled_protocols:
+  - "TLSv1.3"
+  - "TLSv1.2"
+
+plugins.security.ssl.transport.pemcert_filepath: /etc/wazuh-indexer/certs/indexer.pem
+plugins.security.ssl.transport.pemkey_filepath: /etc/wazuh-indexer/certs/indexer-key.pem
+plugins.security.ssl.transport.pemtrustedcas_filepath: /etc/wazuh-indexer/certs/root-ca.pem
+plugins.security.ssl.transport.enforce_hostname_verification: false
+
+plugins.security.authcz.admin_dn:
+  - "CN=admin,OU=Wazuh,O=Wazuh,L=California,C=US"
+plugins.security.nodes_dn:
+  - "CN=indexer-01,OU=Wazuh,O=Wazuh,L=California,C=US"
+  - "CN=indexer,OU=Wazuh,O=Wazuh,L=California,C=US"
+  - "CN=node-1,OU=Wazuh,O=Wazuh,L=California,C=US"
+
+plugins.security.allow_default_init_securityindex: true
+plugins.security.restapi.roles_enabled:
+  - "all_access"
+  - "security_rest_api_access"
+plugins.security.system_indices.enabled: true
+plugins.security.system_indices.indices:
+  - ".plugins-ml-*"
+  - ".opendistro-alerting-*"
+  - ".opendistro-ism-*"
+  - ".opensearch-notifications-*"
+  - ".opensearch-sap-*"
+
+plugins.security.audit.type: internal_opensearch
+plugins.security.audit.config.enable_rest: true
+plugins.security.audit.config.enable_transport: false
+plugins.security.audit.config.disabled_rest_categories:
+  - AUTHENTICATED
+  - GRANTED_PRIVILEGES
+plugins.security.audit.ignore_users:
+  - kibanaserver
+  - wazuh-manager
+
+compatibility.override_main_response_version: false

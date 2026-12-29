@@ -1,0 +1,46 @@
+# Wazuh 5.0 Sigma Rule — Uruchomienie interaktywnej powłoki zwrotnej (Reverse Shell) na Linuxie
+logsource:
+  product: linux
+tags:
+  - attack.execution
+  - attack.t1059.004
+level: critical
+status: stable
+enabled: true
+detection:
+  condition: revshell_patterns
+  revshell_patterns:
+    process.command_line|contains:
+      - "/dev/tcp/"
+      - "nc -e /bin/"
+      - "ncat -e /bin/"
+      - "pty.spawn("
+      - "socat exec:"
+      - "mkfifo /tmp/"
+      - "bash -i >&"
+falsepositives:
+  - Brak w środowiskach produkcyjnych
+metadata:
+  title: "Pentest Linux — Wykrycie uruchomienia Reverse Shell (bash /dev/tcp, netcat, python pty, socat)"
+  author: "SecOps Pentest Benchmark"
+  description: >-
+    Identyfikuje klasyczne jednolinijkowce reverse shell wywoływane po wykorzystaniu podatności RCE lub eskalacji.
+  references:
+    - "https://attack.mitre.org/techniques/T1059/004/"
+  documentation: ""
+  supports:
+    - ""
+  mitre:
+    tactic:
+      id:
+        - TA0002
+      name:
+        - Execution
+    technique:
+      id:
+        - T1059.004
+      name:
+        - "Command and Scripting Interpreter: Unix Shell"
+  compliance:
+    nist_800_53:
+      - SI-4

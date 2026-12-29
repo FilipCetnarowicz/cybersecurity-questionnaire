@@ -1,0 +1,33 @@
+# Dekoder potomny WCS dla logów Reverse Proxy / Web Gateway (integracja: corp-pentest-custom)
+name: "decoder/corp-reverse-proxy/0"
+metadata:
+  author: "SecOps Team (wazuh5-pentest-bench)"
+  date: "2026-12-28T00:00:00Z"
+  modified: "2026-12-28T00:00:00Z"
+  title: "Corporate Reverse Proxy & Web Gateway WCS Decoder"
+  description: "Normalizuje logi HTTP/Reverse Proxy do pól Wazuh Common Schema (source.ip, url.original, http.response.status_code)."
+  documentation: ""
+  references:
+    - "https://documentation.wazuh.com/current/user-manual/data-analysis/decoders.html"
+  supports: []
+parents:
+  - "decoder/core-wazuh-message/0"
+parse|event.original:
+  - "<source.ip> - <user.name> [<event.start>] \"<http.request.method> <url.original> HTTP/<http.version>\" <http.response.status_code> <http.response.body.bytes> \"<http.request.referrer>\" \"<user_agent.original>\""
+normalize:
+  - map:
+      - event.category: "array_append(web)"
+      - event.dataset: "corp-reverse-proxy"
+      - event.kind: "event"
+      - service.type: "reverse-proxy"
+  - map:
+      - event.outcome: "failure"
+      - event.type: "array_append(error)"
+    check:
+      - http.response.status_code: "int_greater_or_equal(400)"
+  - map:
+      - event.outcome: "success"
+      - event.type: "array_append(access)"
+    check:
+      - http.response.status_code: "int_less(400)"
+enabled: true

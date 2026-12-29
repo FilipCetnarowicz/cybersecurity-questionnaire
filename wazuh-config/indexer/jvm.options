@@ -1,0 +1,19 @@
+## Plik docelowy (1:1): /etc/wazuh-indexer/jvm.options
+## Wyliczono dla hosta All-in-One (16 GB RAM, tryb: auto_optimal)
+## Xms oraz Xmx muszą być identyczne, aby wyeliminować kosztowne zmiany rozmiaru sterty w locie.
+
+-Xms5g
+-Xmx5g
+
+## Zbieracz śmieci G1GC zoptymalizowany dla OpenSearch 3.x (JDK 25)
+-XX:+UseG1GC
+-XX:G1ReservePercent=25
+-XX:InitiatingHeapOccupancyPercent=30
+
+## Hardening i diagnostyka OOM
+-Djava.io.tmpdir=/var/lib/wazuh-indexer/tmp
+-XX:+HeapDumpOnOutOfMemoryError
+-XX:HeapDumpPath=/var/lib/wazuh-indexer
+-XX:ErrorFile=/var/log/wazuh-indexer/hs_err_pid%p.log
+-Dfile.encoding=UTF-8
+-Djava.awt.headless=true

@@ -1,0 +1,55 @@
+# Wazuh 5.0 Sigma Rule — Wykrywanie Kerberoastingu (RC4 0x17) oraz replikacji DCSync
+logsource:
+  product: windows
+tags:
+  - attack.credential-access
+  - attack.t1558.003
+  - attack.t1003.006
+level: high
+status: stable
+enabled: true
+detection:
+  condition: kerberoast_rc4 or dcsync_replication
+  kerberoast_rc4:
+    event.code: "4769"
+    winlog.event_data.TicketEncryptionType: "0x17"
+  dcsync_replication:
+    event.code: "4662"
+    winlog.event_data.Properties|contains:
+      - "1131f6aa-9c07-11d1-f79f-00c04fc2dcd2"
+      - "1131f6ad-9c07-11d1-f79f-00c04fc2dcd2"
+      - "89e95b76-444d-4c62-991a-0facbeda640c"
+falsepositives:
+  - Starsze konta serwisowe z wymuszonym szyfrowaniem RC4 Kerberos
+  - Legalne konta Kontrolerów Domeny oraz Microsoft Entra Connect (wyklucz po końcówce $ w user.name)
+metadata:
+  title: "Pentest AD — Kerberoasting RC4 Service Ticket lub próba replikacji DCSync"
+  author: "SecOps Pentest Benchmark"
+  description: >-
+    Wykrywa żądania biletów TGS szyfrowanych słabym algorytmem RC4-HMAC (Kerberoasting)
+    oraz odpytania obiektów replikacji katalogu AD charakterystyczne dla Mimikatz lsadump::dcsync / SecretsDump.
+  references:
+    - "https://attack.mitre.org/techniques/T1558/003/"
+    - "https://attack.mitre.org/techniques/T1003/006/"
+  documentation: ""
+  supports:
+    - ""
+  mitre:
+    tactic:
+      id:
+        - TA0006
+      name:
+        - Credential Access
+    technique:
+      id:
+        - T1558.003
+        - T1003.006
+      name:
+        - "Steal or Forge Kerberos Tickets: Kerberoasting"
+        - "OS Credential Dumping: DCSync"
+  compliance:
+    nist_800_53:
+      - AU-6
+      - SI-4
+    pci_dss:
+      - "10.2"

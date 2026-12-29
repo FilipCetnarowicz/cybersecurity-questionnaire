@@ -1,0 +1,62 @@
+# Wazuh 5.0 Sigma Rule — Ataki Webowe (SQLi / Path Traversal / Skanery / Web Shell)
+logsource:
+  product: "corp-pentest-custom"
+tags:
+  - attack.initial-access
+  - attack.persistence
+  - attack.t1190
+  - attack.t1505.003
+level: high
+status: stable
+enabled: true
+detection:
+  condition: url_exploit_payload or suspicious_scanner_ua
+  url_exploit_payload:
+    url.original|contains:
+      - "../etc/passwd"
+      - "..%2f..%2f"
+      - "UNION%20SELECT"
+      - "WaitFor%20Delay"
+      - "cmd.jsp?"
+      - "shell.php?"
+      - "169.254.169.254"
+  suspicious_scanner_ua:
+    user_agent.original|contains:
+      - "sqlmap"
+      - "Nikto"
+      - "Nuclei"
+      - "ffuf"
+      - "gobuster"
+      - "Feroxbuster"
+falsepositives:
+  - Autoryzowane skanery podatności VA uruchamiane przez zespół bezpieczeństwa
+metadata:
+  title: "Pentest Web/DMZ — Próba eksploatacji SQLi/LFI/SSRF, Web Shell lub automatyczny skaner webowy"
+  author: "SecOps Pentest Benchmark"
+  description: >-
+    Wykrywa charakterystyczne ładunki eksploatacji aplikacji webowych oraz sygnatury narzędzi rekonesansowych HTTP.
+  references:
+    - "https://attack.mitre.org/techniques/T1190/"
+    - "https://attack.mitre.org/techniques/T1505/003/"
+  documentation: ""
+  supports:
+    - ""
+  mitre:
+    tactic:
+      id:
+        - TA0001
+        - TA0003
+      name:
+        - Initial Access
+        - Persistence
+    technique:
+      id:
+        - T1190
+        - T1505.003
+      name:
+        - Exploit Public-Facing Application
+        - "Server Software Component: Web Shell"
+  compliance:
+    pci_dss:
+      - "6.4"
+      - "10.2"

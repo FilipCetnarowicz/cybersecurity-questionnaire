@@ -1,0 +1,88 @@
+{
+  "type": "monitor",
+  "monitor_type": "bucket_level_monitor",
+  "name": "[Pentest] Lawinowa zmiana/usuwanie plików FIM (>=35 plików w 2m — Ransomware/Wiper)",
+  "enabled": true,
+  "schedule": {
+    "period": {
+      "interval": 1,
+      "unit": "MINUTES"
+    }
+  },
+  "inputs": [
+    {
+      "search": {
+        "indices": [
+          "wazuh-findings-v5-*"
+        ],
+        "query": {
+          "size": 0,
+          "query": {
+            "bool": {
+              "filter": [
+                {
+                  "range": {
+                    "@timestamp": {
+                      "gte": "{{period_end}}||-2m",
+                      "lte": "{{period_end}}",
+                      "format": "epoch_millis"
+                    }
+                  }
+                },
+                {
+                  "terms": {
+                    "event.category": [
+                      "file"
+                    ]
+                  }
+                }
+              ]
+            }
+          },
+          "aggregations": {
+            "by_agent": {
+              "composite": {
+                "sources": [
+                  {
+                    "agent_name": {
+                      "terms": {
+                        "field": "wazuh.agent.name"
+                      }
+                    }
+                  }
+                ]
+              },
+              "aggs": {
+                "fim_changes": {
+                  "value_count": {
+                    "field": "file.path"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  ],
+  "triggers": [
+    {
+      "bucket_level_trigger": {
+        "name": "Anomalia masowej modyfikacji plików FIM",
+        "severity": "1",
+        "condition": {
+          "buckets_path": {
+            "fim_changes": "fim_changes"
+          },
+          "parent_bucket_path": "by_agent",
+          "script": {
+            "source": "params.fim_changes >= 35",
+            "lang": "painless"
+          },
+          "gap_policy": "skip"
+        },
+        "actions": []
+      }
+    }
+  ]
+}

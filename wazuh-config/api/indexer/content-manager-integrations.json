@@ -1,0 +1,18 @@
+{
+  "space": "draft",
+  "root_decoder": "decoder/core-wazuh-message/0",
+  "integrations": [
+    {
+      "title": "custom-core",
+      "category": "unclassified",
+      "author": "SecOps (wazuh5-pentest-bench)",
+      "enabled": true
+    },
+    {
+      "title": "corp-pentest-custom",
+      "category": "system-activity",
+      "author": "SecOps (wazuh5-pentest-bench)",
+      "enabled": true
+    }
+  ]
+}

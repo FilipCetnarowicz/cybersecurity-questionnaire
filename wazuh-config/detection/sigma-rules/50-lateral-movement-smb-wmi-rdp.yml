@@ -1,0 +1,61 @@
+# Wazuh 5.0 Sigma Rule — Ruch Boczny (PsExec / SMB Admin Shares / WMI / Impacket)
+logsource:
+  product: windows
+tags:
+  - attack.lateral-movement
+  - attack.t1021.002
+  - attack.t1047
+level: high
+status: stable
+enabled: true
+detection:
+  condition: psexec_service or admin_share_access or wmi_remote_exec
+  psexec_service:
+    event.code:
+      - "7045"
+      - "4697"
+    winlog.event_data.ServiceName|contains:
+      - "PSEXESVC"
+      - "RemComSvc"
+      - "paexec"
+  admin_share_access:
+    event.code: "5140"
+    winlog.event_data.ShareName|endswith:
+      - "\\ADMIN$"
+      - "\\C$"
+  wmi_remote_exec:
+    process.parent.name|endswith: "\\WmiPrvSE.exe"
+    process.name|endswith:
+      - "\\cmd.exe"
+      - "\\powershell.exe"
+      - "\\pwsh.exe"
+falsepositives:
+  - Narzędzia zdalnej administracji IT wykonywane z autoryzowanych serwerów Jump Host (PAW)
+metadata:
+  title: "Pentest Lateral Movement — Zdalne wykonanie kodu przez PsExec, ADMIN$/C$ lub WmiPrvSE"
+  author: "SecOps Pentest Benchmark"
+  description: >-
+    Wykrywa techniki przemieszczania bocznego w domenie Windows charakterystyczne dla pakietu Impacket (psexec.py, smbexec.py, wmiexec.py) oraz CrackMapExec/NetExec.
+  references:
+    - "https://attack.mitre.org/techniques/T1021/002/"
+    - "https://attack.mitre.org/techniques/T1047/"
+  documentation: ""
+  supports:
+    - ""
+  mitre:
+    tactic:
+      id:
+        - TA0008
+      name:
+        - Lateral Movement
+    technique:
+      id:
+        - T1021.002
+        - T1047
+      name:
+        - "Remote Services: SMB/Windows Admin Shares"
+        - Windows Management Instrumentation
+  compliance:
+    nist_800_53:
+      - AC-17
+      - SI-4

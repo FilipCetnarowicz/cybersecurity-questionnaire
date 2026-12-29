@@ -1,0 +1,128 @@
+{
+  "type": "monitor",
+  "monitor_type": "bucket_level_monitor",
+  "name": "[Pentest] Udane logowanie po serii >=5 błędnych prób (10m)",
+  "enabled": true,
+  "schedule": {
+    "period": {
+      "interval": 1,
+      "unit": "MINUTES"
+    }
+  },
+  "inputs": [
+    {
+      "search": {
+        "indices": [
+          "wazuh-findings-v5-*"
+        ],
+        "query": {
+          "size": 0,
+          "query": {
+            "bool": {
+              "filter": [
+                {
+                  "range": {
+                    "@timestamp": {
+                      "gte": "{{period_end}}||-10m",
+                      "lte": "{{period_end}}",
+                      "format": "epoch_millis"
+                    }
+                  }
+                },
+                {
+                  "terms": {
+                    "event.action": [
+                      "authentication-failure",
+                      "logged-in",
+                      "logon-failed",
+                      "user_login"
+                    ]
+                  }
+                }
+              ]
+            }
+          },
+          "aggregations": {
+            "composite_agg": {
+              "composite": {
+                "sources": [
+                  {
+                    "source_ip": {
+                      "terms": {
+                        "field": "source.ip"
+                      }
+                    }
+                  },
+                  {
+                    "agent_name": {
+                      "terms": {
+                        "field": "wazuh.agent.name"
+                      }
+                    }
+                  }
+                ]
+              },
+              "aggs": {
+                "failed": {
+                  "filter": {
+                    "terms": {
+                      "event.outcome": [
+                        "failure"
+                      ]
+                    }
+                  },
+                  "aggs": {
+                    "first_failure": {
+                      "min": {
+                        "field": "@timestamp"
+                      }
+                    }
+                  }
+                },
+                "succeeded": {
+                  "filter": {
+                    "terms": {
+                      "event.outcome": [
+                        "success"
+                      ]
+                    }
+                  },
+                  "aggs": {
+                    "last_success": {
+                      "max": {
+                        "field": "@timestamp"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  ],
+  "triggers": [
+    {
+      "bucket_level_trigger": {
+        "name": "Przełamanie uwierzytelniania metodą Brute-Force",
+        "severity": "1",
+        "condition": {
+          "buckets_path": {
+            "failed": "failed._count",
+            "succeeded": "succeeded._count",
+            "first_failure": "failed>first_failure",
+            "last_success": "succeeded>last_success"
+          },
+          "parent_bucket_path": "composite_agg",
+          "script": {
+            "source": "params.failed >= 5 && params.succeeded >= 1 && params.last_success > params.first_failure",
+            "lang": "painless"
+          },
+          "gap_policy": "skip"
+        },
+        "actions": []
+      }
+    }
+  ]
+}

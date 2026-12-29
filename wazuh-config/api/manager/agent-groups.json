@@ -1,0 +1,28 @@
+{
+  "groups": [
+    {
+      "group_id": "wazuh-self",
+      "description": "Centralna grupa polityk Wazuh 5.0 (wazuh5-pentest-bench): wazuh-self"
+    },
+    {
+      "group_id": "linux-servers",
+      "description": "Centralna grupa polityk Wazuh 5.0 (wazuh5-pentest-bench): linux-servers"
+    },
+    {
+      "group_id": "linux-dmz",
+      "description": "Centralna grupa polityk Wazuh 5.0 (wazuh5-pentest-bench): linux-dmz"
+    },
+    {
+      "group_id": "windows-servers",
+      "description": "Centralna grupa polityk Wazuh 5.0 (wazuh5-pentest-bench): windows-servers"
+    },
+    {
+      "group_id": "windows-dc",
+      "description": "Centralna grupa polityk Wazuh 5.0 (wazuh5-pentest-bench): windows-dc"
+    },
+    {
+      "group_id": "windows-workstations",
+      "description": "Centralna grupa polityk Wazuh 5.0 (wazuh5-pentest-bench): windows-workstations"
+    }
+  ]
+}
