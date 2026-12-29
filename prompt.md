@@ -3,7 +3,7 @@ Zbuduj w repozytorium https://github.com/FilipCetnarowicz/cybersecurity-question
 ### 1. Struktura repozytorium i rozszerzalność
 - W katalogu głównym wyłącznie `prompt.md`, `questionnaire-wazuh.html` oraz wygenerowany katalog `wazuh-config/` (na start wypełniony wzorcowym baseline'em `secure-by-default` + `answers-profile.json`, aby pierwszy formularz od razu pokazał czytelny diff w PR).
 - Bezależnościowy silnik generatora (czysty Node.js 22), wspólny szablon UI, testy macierzowe i walidatory umieść modularnie w `.github/` (`.github/shared/`, `.github/generators/wazuh/`, `.github/scripts/`, `.github/workflows/`), gotowe pod dodawanie kolejnych narzędzi (`questionnaire-<tool>.html` -> `<tool>-config/`).
-- Skonfiguruj repozytorium przez GitHub API: włącz GitHub Pages, zgodę na tworzenie PR przez GitHub Actions oraz Interaction Limits (`collaborators_only`).
+- Skonfiguruj repozytorium przez GitHub API: włącz GitHub Pages w trybie `build_type=workflow` (workflow buduje poza drzewem Git dynamiczny `index.html`, który przy jednym narzędziu przekierowuje na `questionnaire-wazuh.html`, a przy wielu wyświetla katalog `questionnaire-*.html`, dzięki czemu główny URL Pages nie zwraca 404, a root repozytorium pozostaje czysty), zgodę na tworzenie PR przez GitHub Actions oraz Interaction Limits (`collaborators_only`).
 
 ### 2. Kwestionariusz (`questionnaire-wazuh.html` na GitHub Pages)
 - **100–200 szczegółowych pytań** (uporządkowanych od najwyższego priorytetu P1 do operacyjnego P5), pozwalających wygenerować kompletną, maksymalnie bezpieczną konfigurację dopasowaną do otoczenia IT firmy bez podawania osobnego projektu sieci (odpowiedzi typu IP/FQDN/domeny trafiają bezpośrednio do plików konfiguracyjnych).

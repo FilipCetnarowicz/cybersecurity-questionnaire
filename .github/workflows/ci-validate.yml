@@ -35,3 +35,4 @@ jobs:
       - name: Run full generator matrix & IssueOps roundtrip tests
         run: |
           node .github/scripts/test-matrix.js
+          node .github/scripts/build-pages-site.js --out-dir /tmp/ci-pages-site
