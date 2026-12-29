@@ -17,7 +17,7 @@ Zbuduj w repozytorium https://github.com/FilipCetnarowicz/cybersecurity-question
 
 ### 3. Chmurowe generowanie bez tokenów (IssueOps -> GitHub Actions -> PR)
 - Kliknięcie „Generuj” w HTML kompresuje odpowiedzi (`deflate-raw` + `base64url`, z automatycznym fallbackiem do schowka powyżej limitu ~7 KB URL) i otwiera pre-wypełnione GitHub Issue.
-- Workflow GitHub Actions uruchamia się **wyłącznie** dla właściciela repo (`github.actor == github.repository_owner`), generuje `wazuh-config/` wraz z `answers-profile.json`, waliduje wynik (`xmllint`, semantyka Wazuh 5.0, YAML/JSON, `py_compile`, `shellcheck`, skan braku jawnych sekretów), **zawsze otwiera Pull Request** do ręcznego zmergowania i automatycznie zamyka Issue.
+- Workflow GitHub Actions (`actions/checkout@v7` kompatybilny z repozytoriami Git SHA-256) uruchamia się **wyłącznie** dla właściciela repo (`github.actor == github.repository_owner`), generuje `wazuh-config/` wraz z `answers-profile.json`, waliduje wynik (`xmllint`, semantyka Wazuh 5.0, YAML/JSON, `py_compile`, `shellcheck`, skan braku jawnych sekretów), **zawsze otwiera Pull Request** do ręcznego zmergowania i automatycznie zamyka Issue.
 
 ### 4. Zawartość `wazuh-config/` i hierarchia IaC
 - **Hierarchia ustawień**: (1) pliki konfiguracyjne -> (2) jeśli niedostępne w plikach: wywołania REST API / CLI (Manager API `:55000`, Indexer API `:9200` + `securityadmin.sh`) -> (3) jeśli niedostępne w API: lista kroków interaktywnych w `docs/MANUAL-UI.md`.
