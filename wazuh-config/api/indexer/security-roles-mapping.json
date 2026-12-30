@@ -1,0 +1,21 @@
+{
+  "custom_mappings": {
+    "soc_tier2_analyst": {
+      "backend_roles": [
+        "soc_analyst"
+      ],
+      "hosts": [],
+      "users": []
+    },
+    "pentest_purple_auditor": {
+      "backend_roles": [
+        "pentest_auditor"
+      ],
+      "hosts": [],
+      "users": [
+        "pentest_auditor"
+      ]
+    }
+  },
+  "append_all_access_backend_role": null
+}

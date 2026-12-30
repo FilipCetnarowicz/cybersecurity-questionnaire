@@ -81,7 +81,25 @@
           },
           "gap_policy": "skip"
         },
-        "actions": []
+        "actions": [
+          {
+            "name": "Powiadom kanał alarmowy SOC / SOAR",
+            "destination_id": "soc-alert-channel-wazuh5-pentest-bench",
+            "subject_template": {
+              "source": "[Wazuh 5.0 wazuh5-pentest-bench] {{ctx.monitor.name}}",
+              "lang": "mustache"
+            },
+            "message_template": {
+              "source": "Monitor: {{ctx.monitor.name}}\nWyzwalacz: {{ctx.trigger.name}} (Severity {{ctx.trigger.severity}})\nOkno: {{ctx.periodStart}} -> {{ctx.periodEnd}}\nLiczba wygenerowanych alertów: {{ctx.alerts.size}}",
+              "lang": "mustache"
+            },
+            "throttle_enabled": true,
+            "throttle": {
+              "value": 10,
+              "unit": "MINUTES"
+            }
+          }
+        ]
       }
     }
   ]

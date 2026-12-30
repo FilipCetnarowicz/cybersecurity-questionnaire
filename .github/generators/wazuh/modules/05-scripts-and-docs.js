@@ -8,6 +8,14 @@
 
 const { computeCapacitySummary, computeJvmHeapGb } = require('../validators');
 
+function xmlEscape(val) {
+  return String(val ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
 function buildCertSansString(a) {
   const entries = new Set();
   entries.add(`DNS:${a.host_fqdn}`);
@@ -42,6 +50,13 @@ function buildBashScripts(a) {
     .split(',')
     .map((s) => s.trim())
     .filter(Boolean);
+
+  const pkiAlgo = a.local_ca_key_algo || 'rsa_4096';
+  const pkiDays = Number(a.local_cert_validity_days) || 365;
+  const opensslKeyGenCmd =
+    pkiAlgo === 'ecdsa_p384'
+      ? 'openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-384'
+      : 'openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:4096';
 
   files['scripts/lib/common.sh'] = `#!/usr/bin/env bash
 # Biblioteka pomocnicza dla idempotentnych skryptów wdrożeniowych Wazuh 5.0 (Ubuntu 26.04 LTS)
@@ -119,7 +134,7 @@ require_root
 log_info "=== Etap 01: Przygotowanie systemu Ubuntu 26.04 LTS ==="
 
 if [[ "\${DRY_RUN}" == "1" ]]; then
-  log_info "[DRY-RUN] Weryfikacja Ubuntu 26.04, sysctl, chrony NTP, auditd oraz firewalla."
+  log_info "[DRY-RUN] Weryfikacja Ubuntu 26.04, /etc/hosts, sysctl, chrony NTP, auditd oraz firewalla."
   exit 0
 fi
 
@@ -135,8 +150,14 @@ apt-get update -qq
 DEBIAN_FRONTEND=noninteractive apt-get install -y -qq \\
   curl gnupg apt-transport-https openssl passwd iproute2 jq tar chrony ca-certificates libxml2-utils \\
   ${a.harden_ubuntu_sshd_and_auditd ? 'auditd audispd-plugins' : ''} \\
-  ${a.enable_remote_syslog_collector ? 'rsyslog' : ''} \\
+  ${a.enable_remote_syslog_collector ? 'rsyslog rsyslog-gnutls' : ''} \\
   ${a.host_firewall_engine === 'ufw' ? 'ufw' : a.host_firewall_engine === 'nftables' ? 'nftables' : ''}
+
+# Zapewnienie lokalnej rozwiązywalności FQDN dla weryfikacji SAN TLS 1.3 lokalnego agenta
+if ! getent hosts "${a.host_fqdn}" >/dev/null 2>&1; then
+  printf '%s\\t%s\\n' "${a.host_mgmt_ip}" "${a.host_fqdn}" >> /etc/hosts
+  log_info "Dodano wpis ${a.host_mgmt_ip} ${a.host_fqdn} do /etc/hosts."
+fi
 
 timedatectl set-timezone "${a.host_timezone || 'Europe/Warsaw'}" || true
 
@@ -206,7 +227,7 @@ if [[ "\${DRY_RUN}" == "1" ]]; then
 fi
 
 # Jeśli pakiety nie są jeszcze zainstalowane, wymagamy pliku credentials.env przygotowanego wg docs/SECRETS.md
-if ! dpkg -s wazuh-indexer >/dev/null 2>&1; then
+if ! dpkg -s wazuh-indexer >/dev/null 2>&1 || ! dpkg -s wazuh-manager >/dev/null 2>&1 || ! dpkg -s wazuh-dashboard >/dev/null 2>&1; then
   if [[ ! -f "\${SECRETS_ENV}" ]]; then
     log_error "Brak pliku \${SECRETS_ENV}! Przed pierwszą instalacją wygeneruj 5 haseł wg instrukcji docs/SECRETS.md."
     exit 1
@@ -234,25 +255,26 @@ if ! dpkg -s wazuh-indexer >/dev/null 2>&1; then
 fi
 ${a.enable_local_index_snapshots ? 'chown wazuh-indexer:wazuh-indexer /var/backups/wazuh-snapshots' : ''}
 
-# 2. Przygotowanie local.env (wraz z SAN certyfikatu) i instalacja wazuh-manager
+# 2. Przygotowanie local.env (poświadczenia + SAN certyfikatów) i instalacja wazuh-manager
 if ! dpkg -s wazuh-manager >/dev/null 2>&1; then
   install -d -m 0750 /etc/wazuh-manager
   install -m 0600 /dev/null /etc/wazuh-manager/local.env
-  grep -E '^(WAZUH_MANAGER_API_PASSWORD|WAZUH_MANAGER_WUI_PASSWORD)=' "\${SECRETS_ENV}" > /etc/wazuh-manager/local.env
+  grep -E '^(WAZUH_INDEXER_MANAGER_PASSWORD|WAZUH_MANAGER_API_PASSWORD|WAZUH_MANAGER_WUI_PASSWORD)=' "\${SECRETS_ENV}" > /etc/wazuh-manager/local.env
   echo "WAZUH_MANAGER_REMOTED_CERT_SANS=${certSans}" >> /etc/wazuh-manager/local.env
   echo "WAZUH_MANAGER_APID_CERT_SANS=${certSans}" >> /etc/wazuh-manager/local.env
   DEBIAN_FRONTEND=noninteractive apt-get install -y wazuh-manager
 fi
 
-# 3. Instalacja wazuh-dashboard (na hoście All-in-One pobiera poświadczenia z export/ pozostałych komponentów)
+# 3. Przygotowanie local.env (poświadczenia + SAN certyfikatu) i instalacja wazuh-dashboard
 if ! dpkg -s wazuh-dashboard >/dev/null 2>&1; then
   install -d -m 0750 /etc/wazuh-dashboard
   install -m 0600 /dev/null /etc/wazuh-dashboard/local.env
-  echo "WAZUH_DASHBOARD_CERT_SANS=${certSans}" > /etc/wazuh-dashboard/local.env
+  grep -E '^(WAZUH_INDEXER_KIBANASERVER_PASSWORD|WAZUH_MANAGER_WUI_PASSWORD)=' "\${SECRETS_ENV}" > /etc/wazuh-dashboard/local.env
+  echo "WAZUH_DASHBOARD_CERT_SANS=${certSans}" >> /etc/wazuh-dashboard/local.env
   DEBIAN_FRONTEND=noninteractive apt-get install -y wazuh-dashboard
 fi
 
-# 4. Opcjonalny lokalny wazuh-agent do samo-monitoringu serwera SIEM (w 5.0 brak agent 000)
+# 4. Opcjonalny lokalny wazuh-agent do samo-monitoringu hosta serwera SIEM Wazuh 5.0
 ${a.install_self_monitoring_agent ? `if ! dpkg -s wazuh-agent >/dev/null 2>&1; then
   DEBIAN_FRONTEND=noninteractive apt-get install -y wazuh-agent
 fi
@@ -267,7 +289,8 @@ log_ok "Etap 02 zakończony pomyślnie."
 `;
 
   files['scripts/03-setup-pki.sh'] = `#!/usr/bin/env bash
-# Etap 03: Weryfikacja i aktualizacja certyfikatów PKI / SAN dla Wazuh 5.0 (Strategia: ${a.pki_strategy})
+# Etap 03: Konfiguracja, rotacja i weryfikacja PKI / X.509 SAN dla Wazuh 5.0
+# Strategia: ${a.pki_strategy} (algorytm: ${pkiAlgo}, ważność: ${pkiDays} dni)
 set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "\${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=lib/common.sh
@@ -276,67 +299,170 @@ source "\${SCRIPT_DIR}/lib/common.sh"
 require_root
 log_info "=== Etap 03: Konfiguracja i weryfikacja PKI / TLS SAN ==="
 
+PKI_ALGO="${pkiAlgo}"
+PKI_VALIDITY_DAYS="${pkiDays}"
+FULL_SANS="${certSans},DNS:localhost,IP:127.0.0.1"
+
 if [[ "\${DRY_RUN}" == "1" ]]; then
-  log_info "[DRY-RUN] Weryfikacja SAN (${certSans}) oraz bundla CA."
+  log_info "[DRY-RUN] Weryfikacja strategii PKI (${a.pki_strategy}, \${PKI_ALGO}, \${PKI_VALIDITY_DAYS}d) oraz SAN (\${FULL_SANS})."
   exit 0
 fi
 
-install -d -m 0750 /etc/wazuh-manager
-touch /etc/wazuh-manager/local.env
-chmod 0600 /etc/wazuh-manager/local.env
-chown root:root /etc/wazuh-manager/local.env
+for comp_dir in /etc/wazuh-manager /etc/wazuh-dashboard; do
+  install -d -m 0750 "\${comp_dir}"
+  touch "\${comp_dir}/local.env"
+  chmod 0600 "\${comp_dir}/local.env"
+  chown root:root "\${comp_dir}/local.env"
+done
 
-sed -i '/^WAZUH_MANAGER_REMOTED_CERT_SANS=/d' /etc/wazuh-manager/local.env
-sed -i '/^WAZUH_MANAGER_APID_CERT_SANS=/d' /etc/wazuh-manager/local.env
+sed -i '/^WAZUH_MANAGER_REMOTED_CERT_SANS=/d; /^WAZUH_MANAGER_APID_CERT_SANS=/d' /etc/wazuh-manager/local.env
 echo "WAZUH_MANAGER_REMOTED_CERT_SANS=${certSans}" >> /etc/wazuh-manager/local.env
 echo "WAZUH_MANAGER_APID_CERT_SANS=${certSans}" >> /etc/wazuh-manager/local.env
 
-${a.pki_strategy === 'local_ca' ? `# Sprawdzenie, czy remoted.pem posiada aktualny główny FQDN w SAN; jeśli nie — regeneracja z lokalnego CA
-if [[ -f /etc/wazuh-manager/certs/remoted.pem ]]; then
-  if ! openssl x509 -in /etc/wazuh-manager/certs/remoted.pem -noout -ext subjectAltName | grep -Fq "${a.host_fqdn}"; then
-    log_info "Aktualizacja certyfikatów remoted.pem oraz apid.pem o pełną listę SAN..."
-    systemctl stop wazuh-manager || true
-    rm -f /etc/wazuh-manager/certs/remoted.pem /etc/wazuh-manager/certs/remoted-key.pem
-    rm -f /etc/wazuh-manager/certs/apid.pem /etc/wazuh-manager/certs/apid-key.pem
-    /var/wazuh-manager/bin/wazuh-manager-resolve-credentials --install
-  fi
-fi` : `log_info "Wybrano strategię corporate_ca — upewnij się, że certyfikaty firmowego CA zostały wgrane zgodnie z docs/SECRETS.md."`}
+sed -i '/^WAZUH_DASHBOARD_CERT_SANS=/d' /etc/wazuh-dashboard/local.env
+echo "WAZUH_DASHBOARD_CERT_SANS=${certSans}" >> /etc/wazuh-dashboard/local.env
 
-# Weryfikacja spójności uprawnień i łańcucha certyfikatów
-/usr/share/wazuh-indexer/bin/resolve-credentials.sh --check
-/var/wazuh-manager/bin/wazuh-manager-resolve-credentials --check
+${a.pki_strategy === 'local_ca' ? `generate_custom_local_pki() {
+  local ca_dir="/root/wazuh-secrets/local-pki"
+  install -d -m 0700 "\${ca_dir}"
+
+  if [[ ! -f "\${ca_dir}/root-ca.key" || ! -f "\${ca_dir}/root-ca.pem" ]]; then
+    log_info "Generowanie dedykowanego lokalnego Root CA (\${PKI_ALGO}, SHA-384)..."
+    ${opensslKeyGenCmd} -out "\${ca_dir}/root-ca.key"
+    chmod 0600 "\${ca_dir}/root-ca.key"
+    openssl req -x509 -new -key "\${ca_dir}/root-ca.key" -sha384 -days 3650 \\
+      -subj "/C=US/L=California/O=Wazuh/OU=Wazuh/CN=Wazuh-Local-Root-CA" \\
+      -out "\${ca_dir}/root-ca.pem"
+  fi
+
+  issue_leaf_cert() {
+    local cn="$1"
+    local key_out="$2"
+    local cert_out="$3"
+    local is_client_only="$4"
+    local tmp_csr tmp_ext
+    tmp_csr="$(mktemp)"
+    tmp_ext="$(mktemp)"
+
+    ${opensslKeyGenCmd} -out "\${key_out}"
+    openssl req -new -key "\${key_out}" -sha384 \\
+      -subj "/C=US/L=California/O=Wazuh/OU=Wazuh/CN=\${cn}" \\
+      -out "\${tmp_csr}"
+
+    if [[ "\${is_client_only}" == "1" ]]; then
+      cat > "\${tmp_ext}" <<EOF_EXT
+basicConstraints = CA:FALSE
+keyUsage = digitalSignature, keyEncipherment
+extendedKeyUsage = clientAuth
+EOF_EXT
+    else
+      cat > "\${tmp_ext}" <<EOF_EXT
+basicConstraints = CA:FALSE
+keyUsage = digitalSignature, keyEncipherment
+extendedKeyUsage = serverAuth, clientAuth
+subjectAltName = \${FULL_SANS}
+EOF_EXT
+    fi
+
+    openssl x509 -req -in "\${tmp_csr}" \\
+      -CA "\${ca_dir}/root-ca.pem" -CAkey "\${ca_dir}/root-ca.key" -CAcreateserial \\
+      -out "\${cert_out}" -days "\${PKI_VALIDITY_DAYS}" -sha384 -extfile "\${tmp_ext}" >/dev/null 2>&1
+    rm -f "\${tmp_csr}" "\${tmp_ext}"
+  }
+
+  systemctl stop wazuh-dashboard wazuh-manager wazuh-indexer 2>/dev/null || true
+
+  install -d -m 0750 /etc/wazuh-indexer/certs /etc/wazuh-manager/certs /etc/wazuh-manager/ca /etc/wazuh-dashboard/certs
+  issue_leaf_cert "node-1" "/etc/wazuh-indexer/certs/indexer-key.pem" "/etc/wazuh-indexer/certs/indexer.pem" "0"
+  issue_leaf_cert "admin" "/etc/wazuh-indexer/certs/admin-key.pem" "/etc/wazuh-indexer/certs/admin.pem" "1"
+  issue_leaf_cert "${a.host_fqdn}" "/etc/wazuh-manager/certs/remoted-key.pem" "/etc/wazuh-manager/certs/remoted.pem" "0"
+  issue_leaf_cert "${a.host_fqdn}" "/etc/wazuh-manager/certs/apid-key.pem" "/etc/wazuh-manager/certs/apid.pem" "0"
+  issue_leaf_cert "${a.host_fqdn}" "/etc/wazuh-dashboard/certs/dashboard-key.pem" "/etc/wazuh-dashboard/certs/dashboard.pem" "0"
+
+  install -m 0640 -o root -g wazuh-indexer "\${ca_dir}/root-ca.pem" /etc/wazuh-indexer/certs/root-ca.pem
+  install -m 0600 -o root -g root "\${ca_dir}/root-ca.key" /etc/wazuh-manager/ca/root-ca.key
+  install -m 0640 -o root -g wazuh-manager "\${ca_dir}/root-ca.pem" /etc/wazuh-manager/ca/root-ca.pem
+  install -m 0640 -o root -g wazuh-manager "\${ca_dir}/root-ca.pem" /etc/wazuh-manager/certs/root-ca.pem
+  install -m 0640 -o root -g wazuh-manager "\${ca_dir}/root-ca.pem" /etc/wazuh-manager/certs/indexer-ca.pem
+  install -m 0640 -o root -g wazuh-dashboard "\${ca_dir}/root-ca.pem" /etc/wazuh-dashboard/certs/indexer-ca.pem
+  install -m 0640 -o root -g wazuh-dashboard "\${ca_dir}/root-ca.pem" /etc/wazuh-dashboard/certs/manager-ca.pem
+
+  install -d -m 0750 /etc/wazuh-indexer/export /etc/wazuh-manager/export
+  install -m 0644 "\${ca_dir}/root-ca.pem" /etc/wazuh-indexer/export/ca.pem
+  install -m 0644 "\${ca_dir}/root-ca.pem" /etc/wazuh-manager/export/ca.pem
+
+  chown root:wazuh-indexer /etc/wazuh-indexer/certs/indexer*.pem
+  chmod 0640 /etc/wazuh-indexer/certs/indexer*.pem
+  chown root:root /etc/wazuh-indexer/certs/admin*.pem
+  chmod 0600 /etc/wazuh-indexer/certs/admin*.pem
+  chown root:wazuh-manager /etc/wazuh-manager/certs/*.pem
+  chmod 0640 /etc/wazuh-manager/certs/*.pem
+  chown root:wazuh-dashboard /etc/wazuh-dashboard/certs/*.pem
+  chmod 0640 /etc/wazuh-dashboard/certs/*.pem
+  log_ok "Wygenerowano komplet certyfikatów lokalnego CA (\${PKI_ALGO}, ważność \${PKI_VALIDITY_DAYS} dni, SAN: \${FULL_SANS})."
+}
+
+NEED_PKI_REGEN="\${WAZUH_FORCE_CUSTOM_PKI:-0}"
+if [[ ! -f /etc/wazuh-manager/certs/remoted.pem ]]; then
+  NEED_PKI_REGEN=1
+elif ! openssl x509 -in /etc/wazuh-manager/certs/remoted.pem -noout -ext subjectAltName | grep -Fq "${a.host_fqdn}"; then
+  NEED_PKI_REGEN=1
+elif [[ "\${PKI_ALGO}" == "ecdsa_p384" ]] && ! openssl x509 -in /etc/wazuh-manager/certs/remoted.pem -noout -text | grep -Fq "ASN1 OID: secp384r1"; then
+  NEED_PKI_REGEN=1
+fi
+
+if [[ "\${NEED_PKI_REGEN}" == "1" ]]; then
+  generate_custom_local_pki
+fi` : `log_info "Wybrano strategię corporate_ca — weryfikacja certyfikatów firmowego CA wgranych wg docs/SECRETS.md."`}
+
+# Weryfikacja spójności uprawnień i łańcucha certyfikatów X.509
+if [[ -x /usr/share/wazuh-indexer/bin/resolve-credentials.sh ]]; then
+  /usr/share/wazuh-indexer/bin/resolve-credentials.sh --check || log_warn "resolve-credentials.sh zgłosił uwagę dotyczącą niestandardowego PKI."
+fi
+if [[ -x /var/wazuh-manager/bin/wazuh-manager-resolve-credentials ]]; then
+  /var/wazuh-manager/bin/wazuh-manager-resolve-credentials --check || log_warn "wazuh-manager-resolve-credentials zgłosił uwagę dotyczącą niestandardowego PKI."
+fi
 openssl verify -CAfile /etc/wazuh-manager/certs/root-ca.pem /etc/wazuh-manager/certs/remoted.pem
 
-# Publikacja generacji bundla CA dla agentów 5.0 (GET /cacerts)
+# Publikacja generacji bundla CA dla agentów Wazuh 5.0 (GET /cacerts)
 /var/wazuh-manager/bin/wazuh-manager-certs stamp || true
 
-# Synchronizacja certyfikatu CA Managera dla Dashboardu
-if [[ -f /etc/wazuh-manager/export/ca.pem ]]; then
+# Synchronizacja certyfikatów CA pomiędzy komponentami na hoście All-in-One
+if [[ -f /etc/wazuh-manager/certs/root-ca.pem ]]; then
   install -d -m 0750 /etc/wazuh-dashboard/certs
-  install -m 0640 -o root -g wazuh-dashboard /etc/wazuh-manager/export/ca.pem /etc/wazuh-dashboard/certs/manager-ca.pem
+  install -m 0640 -o root -g wazuh-dashboard /etc/wazuh-manager/certs/root-ca.pem /etc/wazuh-dashboard/certs/manager-ca.pem
 fi
-if [[ -f /etc/wazuh-indexer/export/ca.pem ]]; then
-  install -m 0640 -o root -g wazuh-manager /etc/wazuh-indexer/export/ca.pem /etc/wazuh-manager/certs/indexer-ca.pem
-  install -m 0640 -o root -g wazuh-dashboard /etc/wazuh-indexer/export/ca.pem /etc/wazuh-dashboard/certs/indexer-ca.pem
+if [[ -f /etc/wazuh-indexer/certs/root-ca.pem ]]; then
+  install -m 0640 -o root -g wazuh-manager /etc/wazuh-indexer/certs/root-ca.pem /etc/wazuh-manager/certs/indexer-ca.pem
+  install -m 0640 -o root -g wazuh-dashboard /etc/wazuh-indexer/certs/root-ca.pem /etc/wazuh-dashboard/certs/indexer-ca.pem
 fi
 
 log_ok "Etap 03 zakończony pomyślnie."
 `;
 
   files['scripts/04-configure-indexer.sh'] = `#!/usr/bin/env bash
-# Etap 04: Wdrożenie konfiguracji Wazuh Indexera (OpenSearch 3.x) i inicjalizacja bezpieczeństwa
+# Etap 04: Wdrożenie konfiguracji Wazuh Indexera 5.0 (OpenSearch 3.x) i inicjalizacja bezpieczeństwa
 set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "\${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=lib/common.sh
 source "\${SCRIPT_DIR}/lib/common.sh"
 
 require_root
-log_info "=== Etap 04: Konfiguracja Wazuh Indexer (OpenSearch 3.x) ==="
+log_info "=== Etap 04: Konfiguracja Wazuh Indexer 5.0 (OpenSearch 3.x) ==="
 
 install_config_file "\${CONFIG_ROOT}/indexer/opensearch.yml" "/etc/wazuh-indexer/opensearch.yml" "root:wazuh-indexer" "0660"
 install_config_file "\${CONFIG_ROOT}/indexer/jvm.options" "/etc/wazuh-indexer/jvm.options" "root:wazuh-indexer" "0660"
+install_config_file "\${CONFIG_ROOT}/indexer/wazuh-indexer-security/config.yml" "/etc/wazuh-indexer/wazuh-indexer-security/config.yml" "root:wazuh-indexer" "0640"
 
-${a.outbound_proxy_url ? `if [[ "\${DRY_RUN}" != "1" ]]; then
+${a.outbound_proxy_url ? `install_config_file "\${CONFIG_ROOT}/indexer/jvm.options.d/proxy.options" "/etc/wazuh-indexer/jvm.options.d/proxy.options" "root:wazuh-indexer" "0640"
+if [[ "\${DRY_RUN}" != "1" ]]; then
+  touch /etc/default/wazuh-indexer
+  sed -i '/^https_proxy=/d; /^http_proxy=/d; /^no_proxy=/d' /etc/default/wazuh-indexer
+  cat >> /etc/default/wazuh-indexer <<'EOF'
+https_proxy=${a.outbound_proxy_url}
+http_proxy=${a.outbound_proxy_url}
+no_proxy=localhost,127.0.0.1,${a.host_mgmt_ip},${a.host_fqdn}
+EOF
   install -d -m 0755 /etc/systemd/system/wazuh-indexer.service.d
   cat > /etc/systemd/system/wazuh-indexer.service.d/proxy.conf <<'EOF'
 [Service]
@@ -344,14 +470,24 @@ Environment="HTTPS_PROXY=${a.outbound_proxy_url}"
 Environment="HTTP_PROXY=${a.outbound_proxy_url}"
 Environment="NO_PROXY=localhost,127.0.0.1,${a.host_mgmt_ip},${a.host_fqdn}"
 EOF
-fi` : '# Brak proxy wychodzącego'}
-
-install_config_file "\${CONFIG_ROOT}/indexer/opensearch-security/config.yml" "/etc/wazuh-indexer/opensearch-security/config.yml" "root:wazuh-indexer" "0640"
-install_config_file "\${CONFIG_ROOT}/indexer/opensearch-security/roles.yml" "/etc/wazuh-indexer/opensearch-security/roles.yml" "root:wazuh-indexer" "0640"
-install_config_file "\${CONFIG_ROOT}/indexer/opensearch-security/roles_mapping.yml" "/etc/wazuh-indexer/opensearch-security/roles_mapping.yml" "root:wazuh-indexer" "0640"
+fi` : '# Brak proxy wychodzącego — bezpośrednia synchronizacja Wazuh CTI'}
 
 if [[ "\${DRY_RUN}" == "1" ]]; then
   exit 0
+fi
+
+# Dynamiczna synchronizacja admin_dn oraz nodes_dn w formacie RFC2253 z rzeczywistymi certyfikatami X.509
+if [[ -f /etc/wazuh-indexer/certs/admin.pem ]]; then
+  REAL_ADMIN_DN="$(openssl x509 -in /etc/wazuh-indexer/certs/admin.pem -noout -subject -nameopt RFC2253 | sed 's/^subject=//')"
+  if [[ -n "\${REAL_ADMIN_DN}" ]] && ! grep -Fq "\\"\${REAL_ADMIN_DN}\\"" /etc/wazuh-indexer/opensearch.yml; then
+    sed -i "/^plugins.security.authcz.admin_dn:/a\\  - \\"\${REAL_ADMIN_DN}\\"" /etc/wazuh-indexer/opensearch.yml
+  fi
+fi
+if [[ -f /etc/wazuh-indexer/certs/indexer.pem ]]; then
+  REAL_NODE_DN="$(openssl x509 -in /etc/wazuh-indexer/certs/indexer.pem -noout -subject -nameopt RFC2253 | sed 's/^subject=//')"
+  if [[ -n "\${REAL_NODE_DN}" ]] && ! grep -Fq "\\"\${REAL_NODE_DN}\\"" /etc/wazuh-indexer/opensearch.yml; then
+    sed -i "/^plugins.security.nodes_dn:/a\\  - \\"\${REAL_NODE_DN}\\"" /etc/wazuh-indexer/opensearch.yml
+  fi
 fi
 
 systemctl daemon-reload
@@ -366,17 +502,21 @@ for _ in $(seq 1 30); do
   sleep 2
 done
 
-# Jeśli w internal_users.yml nie pozostał placeholder, aplikujemy zmiany RBAC; przy pierwszym starcie uruchamiamy indexer-security-init.sh
+# Inicjalizacja indeksu bezpieczeństwa lub selektywne przeładowanie wyłącznie config.yml (-t config)
+# bez nadpisywania wbudowanych kont systemowych (admin, kibanaserver, wazuh-manager)
 if [[ ! -f /var/lib/wazuh-indexer/.security_initialized ]]; then
   /usr/share/wazuh-indexer/bin/indexer-security-init.sh
   touch /var/lib/wazuh-indexer/.security_initialized
+else
+  /usr/share/wazuh-indexer/bin/indexer-security-init.sh --options "-f /etc/wazuh-indexer/wazuh-indexer-security/config.yml -t config -icl -nhnv" || \\
+    log_warn "Pominięto przeładowanie config.yml (uzupełnij sekrety IdP wg docs/SECRETS.md, jeśli skonfigurowano LDAP/SAML)."
 fi
 
 log_ok "Etap 04 zakończony pomyślnie."
 `;
 
   files['scripts/05-configure-manager.sh'] = `#!/usr/bin/env bash
-# Etap 05: Wdrożenie i walidacja wazuh-manager.conf, api.yaml oraz local_internal_options.conf
+# Etap 05: Wdrożenie i walidacja wazuh-manager.conf, api.yaml oraz wazuh-manager-internal-options.conf
 set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "\${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=lib/common.sh
@@ -408,7 +548,7 @@ install -m 0660 "\${TMP_CONF}" "/etc/wazuh-manager/wazuh-manager.conf"
 chown root:wazuh-manager "/etc/wazuh-manager/wazuh-manager.conf"
 rm -f "\${TMP_CONF}"
 
-install_config_file "\${CONFIG_ROOT}/manager/local_internal_options.conf" "/etc/wazuh-manager/local_internal_options.conf" "root:wazuh-manager" "0640"
+install_config_file "\${CONFIG_ROOT}/manager/wazuh-manager-internal-options.conf" "/etc/wazuh-manager/wazuh-manager-internal-options.conf" "root:wazuh-manager" "0640"
 install_config_file "\${CONFIG_ROOT}/manager/api.yaml" "/var/wazuh-manager/api/configuration/api.yaml" "root:wazuh-manager" "0660"
 
 # Natywna walidacja schematu Wazuh 5.0 przed restartem usługi
@@ -465,6 +605,10 @@ if [[ "\${DRY_RUN}" == "1" ]]; then
     xmllint --noout "\${conf}"
     log_info "[DRY-RUN] Zwalidowano XML: \${conf}"
   done
+  if [[ -f "\${CONFIG_ROOT}/system/local-agent-ossec.conf" ]]; then
+    xmllint --noout "\${CONFIG_ROOT}/system/local-agent-ossec.conf"
+    log_info "[DRY-RUN] Zwalidowano XML: \${CONFIG_ROOT}/system/local-agent-ossec.conf"
+  fi
   exit 0
 fi
 
@@ -501,6 +645,21 @@ fi
 # Konfiguracja i rejestracja lokalnego agenta samo-monitoringu na serwerze Ubuntu 26.04
 ${a.install_self_monitoring_agent ? `if dpkg -s wazuh-agent >/dev/null 2>&1; then
   install_config_file "\${CONFIG_ROOT}/system/local-agent-ossec.conf" "/var/ossec/etc/ossec.conf" "root:wazuh" "0640"
+  install_config_file "\${CONFIG_ROOT}/system/local-agent-internal-options.conf" "/var/ossec/etc/local_internal_options.conf" "root:wazuh" "0640"
+
+  # Wstrzyknięcie sekretów chmurowych z /root/wazuh-secrets/cloud.env poza Gitem (jeśli przygotowano wg docs/SECRETS.md)
+  if [[ -f /root/wazuh-secrets/cloud.env ]]; then
+    # shellcheck disable=SC1091
+    . /root/wazuh-secrets/cloud.env
+    [[ -n "\${O365_CLIENT_ID:-}" ]] && sed -i "s|__O365_CLIENT_ID_MANAGED_ON_HOST__|\${O365_CLIENT_ID}|g" /var/ossec/etc/ossec.conf
+    [[ -n "\${MSGRAPH_CLIENT_ID:-}" ]] && sed -i "s|__MSGRAPH_CLIENT_ID_MANAGED_ON_HOST__|\${MSGRAPH_CLIENT_ID}|g" /var/ossec/etc/ossec.conf
+    [[ -n "\${MSGRAPH_CLIENT_SECRET:-}" ]] && sed -i "s|__MSGRAPH_SECRET_MANAGED_ON_HOST__|\${MSGRAPH_CLIENT_SECRET}|g" /var/ossec/etc/ossec.conf
+    [[ -n "\${AZURE_LA_WORKSPACE_ID:-}" ]] && sed -i "s|__AZURE_LA_WORKSPACE_ID_MANAGED_ON_HOST__|\${AZURE_LA_WORKSPACE_ID}|g" /var/ossec/etc/ossec.conf
+    [[ -n "\${GITHUB_AUDIT_TOKEN:-}" ]] && sed -i "s|__GITHUB_AUDIT_TOKEN_MANAGED_ON_HOST__|\${GITHUB_AUDIT_TOKEN}|g" /var/ossec/etc/ossec.conf
+    chmod 0640 /var/ossec/etc/ossec.conf
+    chown root:wazuh /var/ossec/etc/ossec.conf
+  fi
+
   if [[ ! -s /var/ossec/etc/client.keys ]]; then
     log_info "Rejestracja lokalnego agenta samo-monitoringu za pomocą jednorazowego tokenu Wazuh 5.0..."
     systemctl stop wazuh-agent || true
@@ -557,8 +716,10 @@ if [[ -z "\${INDEXER_ADMIN_PASS}" || -z "\${MANAGER_API_PASS}" ]]; then
   exit 1
 fi
 
-MANAGER_CA="/etc/wazuh-manager/export/ca.pem"
-INDEXER_CA="/etc/wazuh-indexer/export/ca.pem"
+MANAGER_CA="/etc/wazuh-manager/certs/root-ca.pem"
+INDEXER_CA="/etc/wazuh-indexer/certs/root-ca.pem"
+ADMIN_CERT="/etc/wazuh-indexer/certs/admin.pem"
+ADMIN_KEY="/etc/wazuh-indexer/certs/admin-key.pem"
 
 get_manager_jwt() {
   curl -fsSL --cacert "\${MANAGER_CA}" -u "wazuh:\${MANAGER_API_PASS}" \\
@@ -575,26 +736,89 @@ log_ok "Zaktualizowano /security/config w Wazuh Manager API."
 
 JWT="$(get_manager_jwt)"
 
-# 2. Utworzenie ról RBAC w Manager API (idempotentnie)
-jq -c '.roles[]' "\${CONFIG_ROOT}/api/manager/rbac-roles.json" | while read -r role_obj; do
-  role_name="$(printf '%s' "\${role_obj}" | jq -r '.name')"
-  existing="$(curl -fsSL --cacert "\${MANAGER_CA}" -H "Authorization: Bearer \${JWT}" "https://127.0.0.1:55000/security/roles?search=\${role_name}" | jq '.data.total_affected_items')"
-  if [[ "\${existing}" == "0" ]]; then
-    curl -fsSL --cacert "\${MANAGER_CA}" -X POST "https://127.0.0.1:55000/security/roles" \\
+# 2. Weryfikacja i rejestracja grup agentów w Wazuh Manager API (api/manager/agent-groups.json)
+jq -r '.groups[].group_id' "\${CONFIG_ROOT}/api/manager/agent-groups.json" | while read -r gid; do
+  [[ -n "\${gid}" ]] || continue
+  exists="$(curl -fsSL --cacert "\${MANAGER_CA}" -H "Authorization: Bearer \${JWT}" "https://127.0.0.1:55000/groups?groups_list=\${gid}" | jq '.data.total_affected_items // 0' 2>/dev/null || echo 0)"
+  if [[ "\${exists}" == "0" ]]; then
+    curl -fsSL --cacert "\${MANAGER_CA}" -X POST "https://127.0.0.1:55000/groups" \\
       -H "Authorization: Bearer \${JWT}" -H "Content-Type: application/json" \\
-      -d "\${role_obj}" >/dev/null
-    log_ok "Utworzono rolę Manager API: \${role_name}"
+      -d "{\\"group_id\\":\\"\${gid}\\"}" >/dev/null || true
+    log_ok "Utworzono grupę w Manager API: \${gid}"
   fi
 done
 
-# 3. Dynamiczne ustawienia klastra Wazuh Indexer (Content Manager / Detektory / Active Response)
+# 3. Utworzenie polityk i ról RBAC w Manager API oraz powiązanie rola <-> polityka (idempotentnie)
+jq -c '.policies[]' "\${CONFIG_ROOT}/api/manager/rbac-policies.json" | while read -r pol_obj; do
+  pol_name="$(printf '%s' "\${pol_obj}" | jq -r '.name')"
+  existing="$(curl -fsSL --cacert "\${MANAGER_CA}" -H "Authorization: Bearer \${JWT}" "https://127.0.0.1:55000/security/policies?search=\${pol_name}" | jq '.data.total_affected_items // 0')"
+  if [[ "\${existing}" == "0" ]]; then
+    curl -fsSL --cacert "\${MANAGER_CA}" -X POST "https://127.0.0.1:55000/security/policies" \\
+      -H "Authorization: Bearer \${JWT}" -H "Content-Type: application/json" \\
+      -d "\${pol_obj}" >/dev/null
+    log_ok "Utworzono politykę RBAC Manager API: \${pol_name}"
+  fi
+done
+
+jq -c '.roles[]' "\${CONFIG_ROOT}/api/manager/rbac-roles.json" | while read -r role_obj; do
+  role_name="$(printf '%s' "\${role_obj}" | jq -r '.name')"
+  pol_name="$(printf '%s' "\${role_obj}" | jq -r '.policy_name')"
+  role_payload="$(printf '%s' "\${role_obj}" | jq '{name: .name}')"
+  existing="$(curl -fsSL --cacert "\${MANAGER_CA}" -H "Authorization: Bearer \${JWT}" "https://127.0.0.1:55000/security/roles?search=\${role_name}" | jq '.data.total_affected_items // 0')"
+  if [[ "\${existing}" == "0" ]]; then
+    curl -fsSL --cacert "\${MANAGER_CA}" -X POST "https://127.0.0.1:55000/security/roles" \\
+      -H "Authorization: Bearer \${JWT}" -H "Content-Type: application/json" \\
+      -d "\${role_payload}" >/dev/null
+    log_ok "Utworzono rolę RBAC Manager API: \${role_name}"
+  fi
+  role_id="$(curl -fsSL --cacert "\${MANAGER_CA}" -H "Authorization: Bearer \${JWT}" "https://127.0.0.1:55000/security/roles?search=\${role_name}" | jq -r '.data.affected_items[0].id // empty')"
+  pol_id="$(curl -fsSL --cacert "\${MANAGER_CA}" -H "Authorization: Bearer \${JWT}" "https://127.0.0.1:55000/security/policies?search=\${pol_name}" | jq -r '.data.affected_items[0].id // empty')"
+  if [[ -n "\${role_id}" && -n "\${pol_id}" ]]; then
+    curl -fsSL --cacert "\${MANAGER_CA}" -X POST "https://127.0.0.1:55000/security/roles/\${role_id}/policies?policy_ids=\${pol_id}" \\
+      -H "Authorization: Bearer \${JWT}" >/dev/null 2>&1 || true
+  fi
+done
+
+# 4. Bezinwazyjne wdrożenie ról i mapowań ról w Wazuh Indexer Security REST API (z certyfikatem admin.pem)
+if [[ -f "\${ADMIN_CERT}" && -f "\${ADMIN_KEY}" ]]; then
+  jq -r '.roles | keys[]' "\${CONFIG_ROOT}/api/indexer/security-roles.json" | while read -r rname; do
+    rbody="$(jq -c --arg r "\${rname}" '.roles[$r]' "\${CONFIG_ROOT}/api/indexer/security-roles.json")"
+    curl -fsSL --cacert "\${INDEXER_CA}" --cert "\${ADMIN_CERT}" --key "\${ADMIN_KEY}" \\
+      -X PUT "https://${indexerHost}:9200/_plugins/_security/api/roles/\${rname}" \\
+      -H "Content-Type: application/json" -d "\${rbody}" >/dev/null
+    log_ok "Zaktualizowano rolę OpenSearch Security: \${rname}"
+  done
+
+  jq -r '.custom_mappings | keys[]' "\${CONFIG_ROOT}/api/indexer/security-roles-mapping.json" | while read -r mname; do
+    mbody="$(jq -c --arg m "\${mname}" '.custom_mappings[$m]' "\${CONFIG_ROOT}/api/indexer/security-roles-mapping.json")"
+    curl -fsSL --cacert "\${INDEXER_CA}" --cert "\${ADMIN_CERT}" --key "\${ADMIN_KEY}" \\
+      -X PUT "https://${indexerHost}:9200/_plugins/_security/api/rolesmapping/\${mname}" \\
+      -H "Content-Type: application/json" -d "\${mbody}" >/dev/null
+    log_ok "Zaktualizowano mapowanie roli OpenSearch Security: \${mname}"
+  done
+
+  SSO_ADMIN_GRP="$(jq -r '.append_all_access_backend_role // empty' "\${CONFIG_ROOT}/api/indexer/security-roles-mapping.json")"
+  if [[ -n "\${SSO_ADMIN_GRP}" ]]; then
+    has_grp="$(curl -fsSL --cacert "\${INDEXER_CA}" --cert "\${ADMIN_CERT}" --key "\${ADMIN_KEY}" \\
+      "https://${indexerHost}:9200/_plugins/_security/api/rolesmapping/all_access" | jq --arg g "\${SSO_ADMIN_GRP}" '(.all_access.backend_roles // []) | index($g) != null')"
+    if [[ "\${has_grp}" != "true" ]]; then
+      curl -fsSL --cacert "\${INDEXER_CA}" --cert "\${ADMIN_CERT}" --key "\${ADMIN_KEY}" \\
+        -X PATCH "https://${indexerHost}:9200/_plugins/_security/api/rolesmapping/all_access" \\
+        -H "Content-Type: application/json" \\
+        -d "[{\\"op\\":\\"add\\",\\"path\\":\\"/backend_roles/-\\",\\"value\\":\\"\${SSO_ADMIN_GRP}\\"}]" >/dev/null
+      log_ok "Dopisano grupę SSO/AD '\${SSO_ADMIN_GRP}' do all_access z zachowaniem konta admin."
+    fi
+  fi
+fi
+
+# 5. Dynamiczne ustawienia klastra Wazuh Indexer (Content Manager / limity zasobów / host_deny_list)
 curl -fsSL --cacert "\${INDEXER_CA}" -u "admin:\${INDEXER_ADMIN_PASS}" \\
   -X PUT "https://${indexerHost}:9200/_cluster/settings" \\
   -H "Content-Type: application/json" \\
   -d @"\${CONFIG_ROOT}/api/indexer/cluster-settings.json" >/dev/null
 log_ok "Zastosowano dynamiczne ustawienia klastra Wazuh Indexer."
 
-# 4. Polityki retencji ISM (findings oraz raw events)
+# 6. Polityki retencji ISM (findings oraz raw events)
 for policy_id in "wazuh5-findings-retention-policy:ism-findings-retention.json" "wazuh5-events-retention-policy:ism-events-retention.json"; do
   pid="\${policy_id%%:*}"
   pfile="\${policy_id##*:}"
@@ -608,7 +832,7 @@ for policy_id in "wazuh5-findings-retention-policy:ism-findings-retention.json" 
   fi
 done
 
-# 5. Lokalne repozytorium snapshotów
+# 7. Lokalne repozytorium snapshotów
 if [[ -f "\${CONFIG_ROOT}/api/indexer/snapshot-repository.json" ]]; then
   curl -fsSL --cacert "\${INDEXER_CA}" -u "admin:\${INDEXER_ADMIN_PASS}" \\
     -X PUT "https://${indexerHost}:9200/_snapshot/wazuh_pentest_evidence_repo" \\
@@ -617,18 +841,45 @@ if [[ -f "\${CONFIG_ROOT}/api/indexer/snapshot-repository.json" ]]; then
   log_ok "Skonfigurowano repozytorium snapshotów: wazuh_pentest_evidence_repo"
 fi
 
-# 6. Kanały OpenSearch Notifications (jeśli podano sekret webhooka w zmiennej WAZUH_WEBHOOK_SECRET)
+# 8. Kanały Active Response w module OpenSearch Notifications (config_type: active_response)
+if [[ -f "\${CONFIG_ROOT}/api/indexer/active-response-channels.json" ]]; then
+  jq -c '.channels[]' "\${CONFIG_ROOT}/api/indexer/active-response-channels.json" | while read -r ar_chan; do
+    ar_id="$(printf '%s' "\${ar_chan}" | jq -r '.config_id')"
+    http_code="$(curl -s -o /dev/null -w '%{http_code}' --cacert "\${INDEXER_CA}" -u "admin:\${INDEXER_ADMIN_PASS}" "https://${indexerHost}:9200/_plugins/_notifications/configs/\${ar_id}")"
+    if [[ "\${http_code}" == "404" ]]; then
+      curl -fsSL --cacert "\${INDEXER_CA}" -u "admin:\${INDEXER_ADMIN_PASS}" \\
+        -X POST "https://${indexerHost}:9200/_plugins/_notifications/configs" \\
+        -H "Content-Type: application/json" -d "\${ar_chan}" >/dev/null
+      log_ok "Zarejestrowano kanał Active Response: \${ar_id}"
+    fi
+  done
+fi
+
+# 9. Zewnętrzne kanały OpenSearch Notifications (SOAR Webhook / Slack / SMTP)
 if [[ -f "\${CONFIG_ROOT}/api/indexer/notification-channels.json" ]]; then
   WEBHOOK_TOKEN="\${WAZUH_WEBHOOK_SECRET:-UNSET_SEE_SECRETS_MD}"
   TMP_CHAN="$(mktemp)"
   sed "s/__WEBHOOK_SECRET_INJECTED_AT_DEPLOY_TIME__/\${WEBHOOK_TOKEN}/g" "\${CONFIG_ROOT}/api/indexer/notification-channels.json" > "\${TMP_CHAN}"
-  chan_id="$(jq -r '.config_id' "\${TMP_CHAN}")"
+
+  if jq -e '.sender_account' "\${TMP_CHAN}" >/dev/null 2>&1; then
+    sender_id="$(jq -r '.sender_account.config_id' "\${TMP_CHAN}")"
+    sender_body="$(jq -c '.sender_account' "\${TMP_CHAN}")"
+    sc="$(curl -s -o /dev/null -w '%{http_code}' --cacert "\${INDEXER_CA}" -u "admin:\${INDEXER_ADMIN_PASS}" "https://${indexerHost}:9200/_plugins/_notifications/configs/\${sender_id}")"
+    if [[ "\${sc}" == "404" ]]; then
+      curl -fsSL --cacert "\${INDEXER_CA}" -u "admin:\${INDEXER_ADMIN_PASS}" \\
+        -X POST "https://${indexerHost}:9200/_plugins/_notifications/configs" \\
+        -H "Content-Type: application/json" -d "\${sender_body}" >/dev/null || log_warn "Pominięto konto SMTP sender."
+    fi
+  fi
+
+  chan_id="$(jq -r '.channel.config_id' "\${TMP_CHAN}")"
+  chan_body="$(jq -c '.channel' "\${TMP_CHAN}")"
   http_code="$(curl -s -o /dev/null -w '%{http_code}' --cacert "\${INDEXER_CA}" -u "admin:\${INDEXER_ADMIN_PASS}" "https://${indexerHost}:9200/_plugins/_notifications/configs/\${chan_id}")"
   if [[ "\${http_code}" == "404" ]]; then
     curl -fsSL --cacert "\${INDEXER_CA}" -u "admin:\${INDEXER_ADMIN_PASS}" \\
       -X POST "https://${indexerHost}:9200/_plugins/_notifications/configs" \\
       -H "Content-Type: application/json" \\
-      -d @"\${TMP_CHAN}" >/dev/null || log_warn "Pominięto rejestrację kanału powiadomień (sprawdź docs/SECRETS.md)."
+      -d "\${chan_body}" >/dev/null || log_warn "Pominięto rejestrację kanału powiadomień (sprawdź docs/SECRETS.md)."
   fi
   rm -f "\${TMP_CHAN}"
 fi
@@ -637,14 +888,14 @@ log_ok "Etap 08 zakończony pomyślnie."
 `;
 
   files['scripts/09-deploy-detections.sh'] = `#!/usr/bin/env bash
-# Etap 09: Wdrożenie monitorów korelacyjnych OpenSearch Alerting oraz reguł/dekoderów Content Managera
+# Etap 09: Wdrożenie monitorów OpenSearch Alerting (korelacja + Active Response), detektorów i synchronizacja CTI
 set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "\${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=lib/common.sh
 source "\${SCRIPT_DIR}/lib/common.sh"
 
 require_root
-log_info "=== Etap 09: Wdrożenie detekcji Sigma, dekoderów WCS i monitorów korelacyjnych ==="
+log_info "=== Etap 09: Wdrożenie detekcji Sigma, dekoderów WCS i monitorów Alerting ==="
 
 if [[ "\${DRY_RUN}" == "1" ]]; then
   log_info "[DRY-RUN] Pominięcie wywołań sieciowych API dla detekcji i monitorów Alerting."
@@ -655,15 +906,11 @@ INDEXER_ADMIN_PASS="\${WAZUH_INDEXER_ADMIN_PASSWORD:-}"
 if [[ -z "\${INDEXER_ADMIN_PASS}" && -f /etc/wazuh-indexer/export/credentials.env ]]; then
   INDEXER_ADMIN_PASS="$(grep '^WAZUH_INDEXER_ADMIN_PASSWORD=' /etc/wazuh-indexer/export/credentials.env | cut -d= -f2- | tr -d '\"' || true)"
 fi
-INDEXER_CA="/etc/wazuh-indexer/export/ca.pem"
+INDEXER_CA="/etc/wazuh-indexer/certs/root-ca.pem"
 
-# 1. Rejestracja monitorów korelacyjnych per-bucket w OpenSearch Alerting
+# 1. Rejestracja wszystkich monitorów w OpenSearch Alerting (per-bucket korelacja oraz doc_level Active Response)
 for monitor_file in "\${CONFIG_ROOT}"/api/indexer/monitor-*.json; do
   [[ -f "\${monitor_file}" ]] || continue
-  base_name="$(basename "\${monitor_file}")"
-  if [[ "\${base_name}" == "monitor-active-response-trigger.json" ]]; then
-    continue
-  fi
   mon_name="$(jq -r '.name' "\${monitor_file}")"
   exists="$(curl -fsSL --cacert "\${INDEXER_CA}" -u "admin:\${INDEXER_ADMIN_PASS}" \\
     -X POST "https://${indexerHost}:9200/_plugins/_alerting/monitors/_search" \\
@@ -674,13 +921,30 @@ for monitor_file in "\${CONFIG_ROOT}"/api/indexer/monitor-*.json; do
       -X POST "https://${indexerHost}:9200/_plugins/_alerting/monitors" \\
       -H "Content-Type: application/json" \\
       -d @"\${monitor_file}" >/dev/null
-    log_ok "Wdrożono monitor korelacyjny Alerting: \${mon_name}"
+    log_ok "Wdrożono monitor Alerting: \${mon_name}"
   else
-    log_info "Monitor korelacyjny już istnieje: \${mon_name}"
+    log_info "Monitor Alerting już istnieje: \${mon_name}"
   fi
 done
 
-# 2. Wyzwolenie synchronizacji katalogu Wazuh CTI w Content Managerze
+# 2. Opcjonalna rejestracja detektora Security Analytics (detector-pentest-custom.json)
+if [[ -f "\${CONFIG_ROOT}/api/indexer/detector-pentest-custom.json" ]]; then
+  det_name="$(jq -r '.name' "\${CONFIG_ROOT}/api/indexer/detector-pentest-custom.json")"
+  det_exists="$(curl -fsSL --cacert "\${INDEXER_CA}" -u "admin:\${INDEXER_ADMIN_PASS}" \\
+    -X POST "https://${indexerHost}:9200/_plugins/_security_analytics/detectors/_search" \\
+    -H "Content-Type: application/json" \\
+    -d "{\\"query\\":{\\"match_phrase\\":{\\"detector.name\\":\\"\${det_name}\\"}}}" | jq '.hits.total.value // 0' 2>/dev/null || echo 0)"
+  if [[ "\${det_exists}" == "0" ]]; then
+    curl -fsSL --cacert "\${INDEXER_CA}" -u "admin:\${INDEXER_ADMIN_PASS}" \\
+      -X POST "https://${indexerHost}:9200/_plugins/_security_analytics/detectors" \\
+      -H "Content-Type: application/json" \\
+      -d @"\${CONFIG_ROOT}/api/indexer/detector-pentest-custom.json" >/dev/null 2>&1 && \\
+      log_ok "Utworzono detektor Security Analytics: \${det_name}" || \\
+      log_info "Detektor \${det_name} zostanie aktywowany po promocji przestrzeni Custom w Ruleset Management (docs/MANUAL-UI.md)."
+  fi
+fi
+
+# 3. Wyzwolenie synchronizacji katalogu Wazuh CTI w Content Managerze
 curl -fsSL --cacert "\${INDEXER_CA}" -u "admin:\${INDEXER_ADMIN_PASS}" \\
   -X POST "https://${indexerHost}:9200/_plugins/_content_manager/update" >/dev/null 2>&1 || \\
   log_info "Synchronizacja katalogu Content Manager działa w tle zgodnie z harmonogramem."
@@ -891,6 +1155,14 @@ function buildMarkdownDocs(a) {
   const showVault = vaultFlavor === 'both_vault_and_cyberark' || vaultFlavor === 'hashicorp_vault';
   const showCyberArk = vaultFlavor === 'both_vault_and_cyberark' || vaultFlavor === 'cyberark';
   const embedCaFlag = a.enrollment_token_embed_ca ? ' --embed-ca' : '';
+  const portArg = Number(a.agent_https_port) && Number(a.agent_https_port) !== 1517 ? ` \\\n  --port ${Number(a.agent_https_port)}` : '';
+
+  const allowlistXmlLines = String(a.active_response_whitelist_ips || '127.0.0.1')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean)
+    .map((ip) => `    <allowlist>${xmlEscape(ip)}</allowlist>`)
+    .join('\n');
 
   files['README.md'] = `# Konfiguracja IaC Wazuh 5.0 Standalone — \`${a.deployment_env_name}\`
 
@@ -903,20 +1175,21 @@ Katalog wygenerowany automatycznie z kwestionariusza \`questionnaire-wazuh.html\
 | **Platforma i OS** | Wazuh 5.0.0 Standalone (All-in-One) na **Ubuntu 26.04 LTS** (natywne pakiety APT, bez Dockera i bez Ansible) |
 | **FQDN / IP zarządczy** | \`${a.host_fqdn}\` / \`${a.host_mgmt_ip}\` |
 | **Listener HTTPS agentów** | \`${a.separate_agent_interface ? a.agent_listener_ip : a.host_mgmt_ip}:${a.agent_https_port}\` (TLS 1.3, grupy: \`${a.tls13_key_exchange_groups}\`) |
+| **Skala monitorowanej floty** | **${cap.totalAgents} hostów** (${cap.servers} serwerów + ${cap.workstations} stacji roboczych${a.install_self_monitoring_agent ? ' + 1 lokalny agent SIEM' : ''}) |
 | **Zasoby VM i sterta JVM** | ${a.vm_cpu_cores} vCPU, ${a.vm_ram_gb} GB RAM (\`jvm.options\`: \`-Xms${heapGb}g -Xmx${heapGb}g\`), dysk ${a.vm_disk_gb} GB (szacowane użycie: ~${cap.estimatedDiskGb} GB) |
 | **Model tożsamości i RBAC** | \`${a.auth_identity_provider}\`, Manager API \`rbac_mode: ${a.manager_api_rbac_mode}\`, rola audytora pentestu: \`${a.create_pentest_auditor_role ? 'TAK' : 'NIE'}\` |
 | **Retencja ISM** | Findings (\`wazuh-findings-v5-*\`): **${a.ism_findings_retention_days} dni** / Raw Events (\`wazuh-events-v5-*\`): **${a.ism_raw_events_retention_days} dni** (rollover \`${a.ism_rollover_max_size_gb}\`) |
 | **Aktywne grupy agentów** | ${cap.enabledGroups.map((g) => `\`${g}\``).join(', ')} |
-| **Active Response** | \`${a.active_response_enabled ? 'WŁĄCZONE (stateful JSON STDIN + whitelist)' : 'WYŁĄCZONE (tryb pasywnej obserwacji pełnego kill-chainu)'}\` |
+| **Active Response** | \`${a.active_response_enabled ? 'WŁĄCZONE (stateful JSON STDIN + nftables/iptables + allowlist)' : 'WYŁĄCZONE (tryb pasywnej obserwacji pełnego kill-chainu)'}\` |
 
 ## Hierarchia Infrastructure as Code w katalogu \`wazuh-config/\`
 
-1. **Pliki główne 1:1 demonów i systemu** (\`manager/\`, \`indexer/\`, \`dashboard/\`, \`system/\`) — kopiowane bezpośrednio na docelowe ścieżki w \`/etc/wazuh-*\` i walidowane narzędziami \`wazuh-manager-conf validate\` oraz \`wazuh-manager-apid -t\`.
+1. **Pliki główne 1:1 demonów i systemu** (\`manager/\`, \`indexer/\`, \`dashboard/\`, \`system/\`) — kopiowane bezpośrednio na docelowe ścieżki w \`/etc/wazuh-*\` (w tym \`wazuh-manager-internal-options.conf\` oraz \`wazuh-indexer-security/config.yml\`) i walidowane narzędziami \`wazuh-manager-conf validate\` oraz \`wazuh-manager-apid -t\`.
 2. **Modularne grupy agentów i reguły detekcji** (\`agents/groups/<grupa>/agent.conf\`, \`detection/decoders/*.yml\`, \`detection/sigma-rules/*.yml\`, \`active-response/*.py\`).
-3. **Ładunki REST API** (\`api/manager/*.json\`, \`api/indexer/*.json\`) — aplikowane automatycznie przez skrypty \`scripts/08-apply-api-configs.sh\` oraz \`scripts/09-deploy-detections.sh\`.
+3. **Ładunki REST API** (\`api/manager/*.json\`, \`api/indexer/*.json\`) — aplikowane automatycznie i bezinwazyjnie przez skrypty \`scripts/08-apply-api-configs.sh\` oraz \`scripts/09-deploy-detections.sh\`.
 4. **Dokumentacja operacyjna poza Gitem**:
    - [\`docs/SECRETS.md\`](./docs/SECRETS.md) — procedura bezpiecznego wstrzyknięcia sekretów i certyfikatów poza GitHubem (**Bitwarden** oraz **HashiCorp Vault / CyberArk**).
-   - [\`docs/AGENTS-ENROLLMENT.md\`](./docs/AGENTS-ENROLLMENT.md) — generowanie tokenów rejestracyjnych Wazuh 5.0 i jednolinijkowce podpięcia hostów testowych Linux/Windows.
+   - [\`docs/AGENTS-ENROLLMENT.md\`](./docs/AGENTS-ENROLLMENT.md) — generowanie tokenów rejestracyjnych Wazuh 5.0, jednolinijkowce podpięcia hostów testowych Linux/Windows oraz bloki lokalnego \`ossec.conf\`.
    - [\`docs/MANUAL-UI.md\`](./docs/MANUAL-UI.md) — wyłącznie czynności weryfikacyjne i interaktywne w interfejsie Wazuh Dashboard.
 
 ## Szybkie Wdrożenie na Ubuntu 26.04 LTS
@@ -1048,50 +1321,82 @@ export WAZUH_WEBHOOK_SECRET="$(conjur variable get -i "\${PREFIX}/webhook_secret
 
 ---` : ''}
 
-## Sekrety Dodatkowe (Konto Audytora Pentestu, PKI Firmowe, SSO i Chmura)
+## Sekrety Dodatkowe (Konto Audytora Pentestu, PKI, SSO, SMTP i Chmura)
 
-${a.create_pentest_auditor_role ? `### 1. Ustawienie hasła dla roli tylko-do-odczytu \`pentest_auditor\`
+${a.create_pentest_auditor_role ? `### 1. Utworzenie konta tylko-do-odczytu \`pentest_auditor\` przez REST API (bez nadpisywania \`internal_users.yml\`)
 
-Wygeneruj hash bcrypt narzędziem OpenSearch na serwerze i załaduj do klastra:
+Po wykonaniu \`./deploy.sh --install\` utwórz konto audytora Purple Team bez naruszania wbudowanych kont systemowych:
 
 \`\`\`bash
-AUDITOR_HASH="$(/usr/share/wazuh-indexer/plugins/opensearch-security/tools/hash.sh -p '<HASLO_AUDYTORA_Z_SEJFU>' | tail -n1)"
-sed -i "s|__REPLACE_WITH_BCRYPT_HASH_VIA_SECRETS_MD__|\${AUDITOR_HASH}|g" /etc/wazuh-indexer/opensearch-security/internal_users.yml
-JAVA_HOME=/usr/share/wazuh-indexer/jdk /usr/share/wazuh-indexer/plugins/opensearch-security/tools/securityadmin.sh \\
-  -f /etc/wazuh-indexer/opensearch-security/internal_users.yml -t internalusers \\
-  -icl -nhnv \\
-  -cacert /etc/wazuh-indexer/certs/root-ca.pem \\
-  -cert /etc/wazuh-indexer/certs/admin.pem \\
-  -key /etc/wazuh-indexer/certs/admin-key.pem
+AUDITOR_HASH="$(JAVA_HOME=/usr/share/wazuh-indexer/jdk /usr/share/wazuh-indexer/plugins/opensearch-security/tools/hash.sh -p '<HASLO_AUDYTORA_Z_SEJFU>' | tail -n1)"
+
+curl -fsSL --cacert /etc/wazuh-indexer/certs/root-ca.pem \\
+  --cert /etc/wazuh-indexer/certs/admin.pem \\
+  --key /etc/wazuh-indexer/certs/admin-key.pem \\
+  -X PUT "https://${a.expose_indexer_api_externally ? a.host_mgmt_ip : '127.0.0.1'}:9200/_plugins/_security/api/internalusers/pentest_auditor" \\
+  -H "Content-Type: application/json" \\
+  -d "{\\"hash\\":\\"\${AUDITOR_HASH}\\",\\"backend_roles\\":[\\"pentest_auditor\\"],\\"description\\":\\"Purple Team Read-Only Auditor\\"}"
 \`\`\`
 ` : ''}
-${a.pki_strategy === 'corporate_ca' ? `### 2. Wgranie certyfikatów z firmowego CA (\`corporate_ca\`)
+${a.pki_strategy === 'local_ca' ? `### 2. Dedykowane lokalne PKI (\`local_ca\`: \`${a.local_ca_key_algo}\`, ważność \`${a.local_cert_validity_days}\` dni)
+
+Skrypt \`scripts/03-setup-pki.sh\` automatycznie weryfikuje i wystawia certyfikaty X.509 z pełnymi polami SAN (\`${buildCertSansString(a)}\`). Aby wymusić pełną regenerację par kluczy wg algorytmu \`${a.local_ca_key_algo}\` z okresem ważności \`${a.local_cert_validity_days}\` dni (klucze Root CA przechowywane wyłącznie w \`/root/wazuh-secrets/local-pki/\` \`0700\`):
+
+\`\`\`bash
+sudo WAZUH_FORCE_CUSTOM_PKI=1 ./deploy.sh --step 03
+\`\`\`
+` : `### 2. Wgranie certyfikatów z firmowego CA (\`corporate_ca\`)
 
 Wgraj pary certyfikat/klucz (PEM bez hasła na kluczu prywatnym, zawierające SAN \`${a.host_fqdn}\` oraz \`${a.host_mgmt_ip}\`):
 - **Indexer**: \`/etc/wazuh-indexer/certs/indexer.pem\`, \`indexer-key.pem\` (\`root:wazuh-indexer\`, \`0640\`), \`admin.pem\`, \`admin-key.pem\` (\`root:root\`, \`0600\`) oraz \`root-ca.pem\`.
 - **Manager**: \`/etc/wazuh-manager/certs/remoted.pem\`, \`remoted-key.pem\`, \`apid.pem\`, \`apid-key.pem\` (\`root:wazuh-manager\`, \`0640\`) oraz \`/etc/wazuh-manager/ca/root-ca.pem\`.
 - **Dashboard**: \`/etc/wazuh-dashboard/certs/dashboard.pem\`, \`dashboard-key.pem\`, \`indexer-ca.pem\`, \`manager-ca.pem\` (\`root:wazuh-dashboard\`, \`0640\`).
-Następnie zweryfikuj spójność komendą \`/var/wazuh-manager/bin/wazuh-manager-resolve-credentials --check\`.
-` : ''}
+Skrypt \`scripts/04-configure-indexer.sh\` automatycznie odczyta rzeczywiste pola \`Subject DN\` w formacie RFC2253 i zsynchronizuje \`admin_dn\` / \`nodes_dn\` w \`opensearch.yml\`.
+`}
 ${a.auth_identity_provider !== 'internal_only' ? `### 3. Sekret integracji SSO / LDAPS (\`${a.auth_identity_provider}\`)
 
-- Dla **AD/LDAPS**: wgraj certyfikat CA domeny do \`/etc/wazuh-indexer/certs/corporate-ad-ca.pem\` i przekaż \`LDAP_BIND_PASSWORD\` przed wywołaniem \`securityadmin.sh\`.
+- Dla **AD/LDAPS**: wgraj certyfikat CA domeny do \`/etc/wazuh-indexer/certs/corporate-ad-ca.pem\`, wyeksportuj \`export LDAP_BIND_PASSWORD='<HASLO>'\` i załaduj selektywnie konfigurację uwierzytelniania:
+  \`/usr/share/wazuh-indexer/bin/indexer-security-init.sh --options "-f /etc/wazuh-indexer/wazuh-indexer-security/config.yml -t config -icl -nhnv"\`
 - Dla **OIDC**: dodaj \`opensearch_security.openid.client_secret\` do keystore Dashboardu:
   \`/usr/share/wazuh-dashboard/bin/opensearch-dashboards-keystore add opensearch_security.openid.client_secret\`
+- Dla **SAML 2.0**: przekaż minimum 32-znakowy klucz \`export SAML_EXCHANGE_KEY_MIN_32_CHARS="$(openssl rand -hex 32)"\` przed przeładowaniem \`config.yml\`.
 ` : ''}
-${Array.isArray(a.cloud_integrations_selected) && a.cloud_integrations_selected.length > 0 ? `### 4. Klucze API modułów chmurowych (${a.cloud_integrations_selected.join(', ')})
+${a.enable_alert_notifications && a.notification_channel_type === 'smtp_email' ? `### 4. Poświadczenia konta nadawczego SMTP w \`opensearch-keystore\`
 
-Umieść pliki sekretów na hoście w \`/var/ossec/etc/secrets/\` z uprawnieniami \`root:wazuh\` (\`0640\`), zgodnie ze ścieżkami zdefiniowanymi w \`agents/groups/wazuh-self/agent.conf\`.
+\`\`\`bash
+/usr/share/wazuh-indexer/bin/opensearch-keystore add plugins.notifications.core.email.soc-smtp-sender-${a.deployment_env_name}.username
+/usr/share/wazuh-indexer/bin/opensearch-keystore add plugins.notifications.core.email.soc-smtp-sender-${a.deployment_env_name}.password
+chown root:wazuh-indexer /etc/wazuh-indexer/opensearch.keystore
+chmod 0660 /etc/wazuh-indexer/opensearch.keystore
+systemctl restart wazuh-indexer
+\`\`\`
+` : ''}
+${Array.isArray(a.cloud_integrations_selected) && a.cloud_integrations_selected.length > 0 ? `### 5. Klucze API modułów chmurowych (${a.cloud_integrations_selected.join(', ')})
+
+Przygotuj plik zmiennych \`/root/wazuh-secrets/cloud.env\` (\`0600\`) oraz pliki sekretów w \`/var/ossec/etc/secrets/\` (\`root:wazuh\`, \`0640\`) przed uruchomieniem \`./deploy.sh --step 07\`:
+
+\`\`\`bash
+install -d -m 0750 -o root -g wazuh /var/ossec/etc/secrets
+cat > /root/wazuh-secrets/cloud.env <<'EOF'
+O365_CLIENT_ID=""
+MSGRAPH_CLIENT_ID=""
+MSGRAPH_CLIENT_SECRET=""
+AZURE_LA_WORKSPACE_ID=""
+GITHUB_AUDIT_TOKEN=""
+EOF
+chmod 0600 /root/wazuh-secrets/cloud.env
+\`\`\`
 ` : ''}
 
 ## Obowiązkowe Czyszczenie Plików Tymczasowych Po Wdrożeniu
 
-Po pomyślnym przejściu \`./deploy.sh --install\` każdy komponent przechowuje już poświadczenia we własnym szyfrowanym keystore (\`wazuh-manager-keystore\`, bazie RBAC oraz bazie OpenSearch Security). Usuń bezpiecznie jawne kopie robocze:
+Po pomyślnym przejściu \`./deploy.sh --install\` każdy komponent przechowuje już poświadczenia we własnym szyfrowanym keystore (\`wazuh-manager-keystore\`, bazie RBAC oraz indeksie bezpieczeństwa OpenSearch). Usuń bezpiecznie jawne kopie robocze:
 
 \`\`\`bash
-shred -u /root/wazuh-secrets/credentials.env
-shred -u /etc/wazuh-indexer/local.env /etc/wazuh-indexer/export/credentials.env 2>/dev/null || true
+shred -u /root/wazuh-secrets/credentials.env /root/wazuh-secrets/cloud.env 2>/dev/null || true
+shred -u /etc/wazuh-indexer/local.env /etc/wazuh-indexer/export/credentials.env /etc/wazuh-manager/export/credentials.env 2>/dev/null || true
 grep -E '^WAZUH_MANAGER_.*_CERT_SANS=' /etc/wazuh-manager/local.env > /etc/wazuh-manager/local.env.sans && mv /etc/wazuh-manager/local.env.sans /etc/wazuh-manager/local.env && chmod 0600 /etc/wazuh-manager/local.env
+grep -E '^WAZUH_DASHBOARD_CERT_SANS=' /etc/wazuh-dashboard/local.env > /etc/wazuh-dashboard/local.env.sans && mv /etc/wazuh-dashboard/local.env.sans /etc/wazuh-dashboard/local.env && chmod 0600 /etc/wazuh-dashboard/local.env
 \`\`\`
 `;
 
@@ -1105,19 +1410,19 @@ grep -E '^WAZUH_MANAGER_.*_CERT_SANS=' /etc/wazuh-manager/local.env > /etc/wazuh
 1. **Na serwerze Wazuh 5.0 (Ubuntu 26.04)** wygeneruj dedykowany token rejestracyjny dla grupy \`${group}\`:
 \`\`\`bash
 sudo /var/wazuh-manager/bin/wazuh-manager-authd --create-enrollment-token \\
-  --address "${a.host_fqdn}" \\
+  --address "${a.host_fqdn}"${portArg} \\
   --ttl "${a.enrollment_token_default_ttl}" \\
   --max-uses ${a.enrollment_token_max_uses}${embedCaFlag} \\
   --description "Pentest enrollment: ${group}"
 \`\`\`
 
-2. **Na monitorowanym serwerze Linux (Ubuntu/Debian)** zainstaluj i zarejestruj agenta 5.0 z przypisaniem do grupy \`${group}\`:
+2. **Na monitorowanym serwerze Linux (Ubuntu/Debian)** zainstaluj i zarejestruj agenta Wazuh 5.0 z przypisaniem do grupy \`${group}\` (token automatycznie konfiguruje adres \`<endpoint>\` oraz certyfikat CA):
 \`\`\`bash
 curl -fsSL https://packages.wazuh.com/key/GPG-KEY-WAZUH | sudo gpg --no-default-keyring --keyring gnupg-ring:/usr/share/keyrings/wazuh.gpg --import
 sudo chmod 0644 /usr/share/keyrings/wazuh.gpg
 echo "deb [signed-by=/usr/share/keyrings/wazuh.gpg] https://packages.wazuh.com/production/5.x/apt/ stable main" | sudo tee /etc/apt/sources.list.d/wazuh.list
-sudo apt-get update && sudo WAZUH_MANAGER="${a.host_fqdn}:${a.agent_https_port}" WAZUH_AGENT_GROUP="${group}" WAZUH_ENROLLMENT_TOKEN="<WKLEJ_TOKEN_Z_KROKU_1>" apt-get install -y wazuh-agent
-sudo systemctl enable --now wazuh-agent
+sudo apt-get update && sudo WAZUH_ENROLLMENT_TOKEN='<WKLEJ_TOKEN_Z_KROKU_1>' WAZUH_AGENT_GROUP='${group}' apt-get install -y wazuh-agent
+${a.linux_command_monitoring ? 'echo "wazuh_command.remote_commands=1" | sudo tee -a /var/ossec/etc/local_internal_options.conf >/dev/null\n' : ''}sudo systemctl enable --now wazuh-agent
 \`\`\``;
       }
 
@@ -1126,16 +1431,16 @@ sudo systemctl enable --now wazuh-agent
 1. **Na serwerze Wazuh 5.0 (Ubuntu 26.04)** wygeneruj token rejestracyjny dla grupy \`${group}\`:
 \`\`\`bash
 sudo /var/wazuh-manager/bin/wazuh-manager-authd --create-enrollment-token \\
-  --address "${a.host_fqdn}" \\
+  --address "${a.host_fqdn}"${portArg} \\
   --ttl "${a.enrollment_token_default_ttl}" \\
   --max-uses ${a.enrollment_token_max_uses}${embedCaFlag} \\
   --description "Pentest enrollment: ${group}"
 \`\`\`
 
-2. **Na hoście Windows (PowerShell jako Administrator)** zainstaluj pakiet MSI Wazuh Agent 5.0 i przypisz do grupy \`${group}\`:
+2. **Na hoście Windows (PowerShell jako Administrator)** pobierz oficjalny instalator MSI Wazuh Agent 5.0 i zarejestruj w grupie \`${group}\`:
 \`\`\`powershell
-Invoke-WebRequest -Uri "https://packages.wazuh.com/5.x/windows/wazuh-agent-5.0.0-1.msi" -OutFile "$env:TEMP\\wazuh-agent.msi"
-msiexec.exe /i "$env:TEMP\\wazuh-agent.msi" /q WAZUH_MANAGER="${a.host_fqdn}:${a.agent_https_port}" WAZUH_AGENT_GROUP="${group}" WAZUH_ENROLLMENT_TOKEN="<WKLEJ_TOKEN_Z_KROKU_1>"
+Invoke-WebRequest -Uri "https://packages.wazuh.com/production/5.x/windows/wazuh-agent-5.0.0.msi" -OutFile "$env:TEMP\\wazuh-agent.msi"
+msiexec.exe /i "$env:TEMP\\wazuh-agent.msi" /q WAZUH_ENROLLMENT_TOKEN="<WKLEJ_TOKEN_Z_KROKU_1>" WAZUH_AGENT_GROUP="${group}"
 Start-Service -Name WazuhSvc
 \`\`\``;
     })
@@ -1143,9 +1448,9 @@ Start-Service -Name WazuhSvc
 
   files['docs/AGENTS-ENROLLMENT.md'] = `# Podłączanie Endpointów Infrastruktury Testowej (\`AGENTS-ENROLLMENT.md\`)
 
-W Wazuh 5.0 agenci komunikują się i rejestrują po protokole **HTTPS (TLS 1.3) na porcie \`${a.agent_https_port}/TCP\`** przy użyciu jednorazowych lub ograniczonych czasowo **tokenów rejestracyjnych** (bez współdzielonego hasła \`authd.pass\`).
+W Wazuh 5.0 agenci komunikują się i rejestrują wyłącznie po protokole **HTTPS (TLS 1.3) na porcie \`${a.agent_https_port}/TCP\`** przy użyciu jednorazowych lub ograniczonych czasowo **tokenów rejestracyjnych** (\`<use_password>${a.auth_disable_shared_password ? 'no' : 'yes'}</use_password>\`).
 
-> **Ważne**: Adres \`${a.host_fqdn}\` musi być rozwiązywalny przez DNS z maszyn testowych (lub wpisany do \`/etc/hosts\` / \`C:\\Windows\\System32\\drivers\\etc\\hosts\`), ponieważ agenci 5.0 rygorystycznie weryfikują zgodność nazwy hosta z polem SAN certyfikatu \`remoted.pem\`.
+> **Ważne**: Nazwa \`${a.host_fqdn}\` musi być rozwiązywalna przez DNS z maszyn testowych (lub dodana do \`/etc/hosts\` / \`C:\\Windows\\System32\\drivers\\etc\\hosts\`), ponieważ agenci Wazuh 5.0 rygorystycznie weryfikują zgodność nazwy hosta z polem SAN certyfikatu \`remoted.pem\`.
 
 ---
 
@@ -1153,7 +1458,49 @@ ${groupCommands || '_Brak aktywnych zdalnych grup agentów w wybranym profilu._'
 
 ---
 
-## Zarządzanie i unieważnianie tokenów przed rozpoczęciem pentestu
+## Wariant Rejestracji Bez Zostawiania Tokenu w Historii Powłoki (\`--token-file\`)
+
+Na wrażliwych serwerach, do których pentester może uzyskać dostęp, zamiast zmiennej w linii poleceń zapisz token do pliku tymczasowego \`0600\` i wywołaj \`wazuh-agent-auth --token-file\`:
+
+\`\`\`bash
+umask 077
+cat > /tmp/wazuh.token <<'EOF'
+<WKLEJ_TOKEN>
+EOF
+sudo /var/ossec/bin/wazuh-agent-auth --token-file /tmp/wazuh.token --groups "linux-servers"
+shred -u /tmp/wazuh.token
+sudo systemctl enable --now wazuh-agent
+\`\`\`
+
+---
+
+## Sekcja \`<active-response>\` oraz \`<allowlist>\` w Lokalnym \`ossec.conf\` Końcówek
+
+W architekturze Wazuh 5.0 sekcja \`<active-response>\` (wraz z listą chronionych adresów \`<allowlist>\`) odczytywana jest **wyłącznie z lokalnego pliku \`ossec.conf\` agenta** (jest ignorowana w centralnym \`agent.conf\`).
+
+- **Lokalny \`/var/ossec/etc/ossec.conf\` na endpointach Linux**:
+\`\`\`xml
+  <active-response>
+    <disabled>${a.active_response_enabled ? 'no' : 'yes'}</disabled>
+    <ca_store>/var/ossec/etc/wpk_root.pem</ca_store>
+    <ca_verification>yes</ca_verification>
+${allowlistXmlLines}
+  </active-response>
+\`\`\`
+${a.enable_windows_agents_monitoring ? `
+- **Lokalny \`C:\\Program Files (x86)\\ossec-agent\\ossec.conf\` na endpointach Windows** (zgodnie z Q108: \`disabled=${!a.windows_active_response_enabled_agent || !a.active_response_enabled ? 'yes' : 'no'}\`):
+\`\`\`xml
+  <active-response>
+    <disabled>${!a.windows_active_response_enabled_agent || !a.active_response_enabled ? 'yes' : 'no'}</disabled>
+    <ca_store>wpk_root.pem</ca_store>
+    <ca_verification>yes</ca_verification>
+${allowlistXmlLines}
+  </active-response>
+\`\`\`
+` : ''}
+---
+
+## Zarządzanie i Unieważnianie Tokenów Przed Rozpoczęciem Pentestu
 
 Po podpięciu wszystkich maszyn testowych wylistuj i **unieważnij pozostałe aktywne tokeny**, aby pentester po przejęciu pojedynczej stacji nie mógł użyć znalezionego tokenu do rejestracji fałszywych agentów:
 
@@ -1169,7 +1516,7 @@ Zgodnie z przyjętą hierarchią IaC (1. Pliki -> 2. REST API -> 3. Interfejs WW
 
 ## 1. Weryfikacja połączenia Dashboard <-> Server API
 1. Zaloguj się do \`https://${a.host_fqdn}:${a.dashboard_port}\` jako \`admin\` (hasło \`WAZUH_INDEXER_ADMIN_PASSWORD\` z sejfu).
-2. Przejdź do **Dashboard management -> Server API** i potwierdź, że karta \`default\` (\`https://localhost:55000\`) ma status **Online**.
+2. Przejdź do **Dashboard management -> Server API** i potwierdź, że karta \`default\` (\`https://localhost:55000\`, \`run_as: true\`) ma status **Online**.
 
 ${a.enable_custom_wcs_decoders ? `## 2. Walidacja Log Test i promocja przestrzeni \`Draft -> Test -> Custom\` w Ruleset Management
 W Wazuh 5.0 promocja zawartości z przestrzeni \`Draft\` do produkcyjnej przestrzeni \`Custom\` posiada interaktywną bramkę bezpieczeństwa z podglądem elementów oznaczonych do nadpisania:
@@ -1179,11 +1526,11 @@ W Wazuh 5.0 promocja zawartości z przestrzeni \`Draft\` do produkcyjnej przestr
 4. Kliknij **Space actions -> Promote**, wpisz \`promote\`, aby przenieść zawartość do przestrzeni **Test**.
 5. Otwórz **Ruleset management -> Log test**, przełącz przestrzeń na **Test**, wybierz integrację \`${a.custom_integration_name}\` i wklej przykładowy log HTTP/JSON w celu potwierdzenia poprawnej ekstrakcji pól WCS i dopasowania reguły Sigma.
 6. Wróć do **Overview** (w przestrzeni **Test**), wybierz **Space actions -> Promote** i wypromuj przetestowaną zawartość do przestrzeni **Custom**.
-7. W **Ruleset management -> Detectors -> Create detector** powiąż aktywowaną integrację przestrzeni **Custom** z indeksem \`wazuh-events-v5-system-activity\` (interwał: \`${a.security_analytics_detector_interval}\`).
+7. W **Ruleset management -> Detectors** zweryfikuj lub aktywuj detektor \`wazuh5-pentest-custom-detector-${a.deployment_env_name}\` na indeksach \`wazuh-events-v5-*\` (interwał: \`${a.security_analytics_detector_interval}\`).
 ` : ''}
-${a.active_response_enabled ? `## 3. Potwierdzenie definicji Active Response w module Explore
-1. Przejdź do **Explore -> Active Responses** i sprawdź definicję \`pentest_block_attacker_ip\` wskazującą na skrypt \`custom-block-attacker-ip.py\` (Location: *Local*, Type: *Stateful*, Timeout: \`${a.active_response_block_ip_timeout_sec}\` s).
-2. W **Explore -> Alerting -> Monitors** zweryfikuj, że monitor typu **Active Response monitor** ma podpiętą akcję \`pentest_block_attacker_ip\` na wyzwalaczu \`query[tag=ar_block_ip]\`.
+${a.active_response_enabled ? `## 3. Potwierdzenie kanałów i monitora Active Response w module Explore
+1. Przejdź do **Explore -> Active Responses** i potwierdź obecność kanału \`pentest_block_attacker_ip\` (\`custom-block-attacker-ip.py\`, Location: *Local*, Type: *Stateful*, Timeout: \`${a.active_response_block_ip_timeout_sec}\` s)${a.active_response_host_quarantine ? ' oraz `pentest_quarantine_host` (`custom-quarantine-host.py`)' : ''}.
+2. W **Explore -> Alerting -> Monitors** zweryfikuj, że monitor \`[Pentest] Active Response Monitor (${a.deployment_env_name})\` jest w stanie **Enabled**.
 ` : ''}
 ${a.auth_identity_provider !== 'internal_only' ? `## 4. Test logowania SSO / LDAPS (\`${a.auth_identity_provider}\`)
 1. W oknie prywatnym (Incognito) otwórz \`https://${a.host_fqdn}:${a.dashboard_port}\` i przetestuj logowanie kontem z grupy \`${a.sso_admin_backend_role}\` oraz \`${a.sso_analyst_backend_role}\`.
@@ -1191,7 +1538,7 @@ ${a.auth_identity_provider !== 'internal_only' ? `## 4. Test logowania SSO / LDA
 ` : ''}
 ## 5. Przygotowanie widoku Case Management na czas porównania pentestowego
 1. Przejdź do **Threat intelligence -> Threat Hunting -> Findings** i zapisz filtr widoku dla grupy obserwowanych hostów testowych.
-2. Podczas pentestu otwieraj incydenty przyciskiem **Open case** bezpośrednio z wybranych rekordów *Findings*, co ułatwi zestawienie czasów detekcji (MTTD) ze starą instancją.
+2. Podczas pentestu otwieraj incydenty przyciskiem **Open case** bezpośrednio z wybranych rekordów *Findings*, co ułatwi zestawienie czasów detekcji (MTTD) z dotychczasową instancją.
 `;
 
   return files;

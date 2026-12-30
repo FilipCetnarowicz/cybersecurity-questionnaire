@@ -4,9 +4,13 @@
  * Moduł 02: Centralne grupy i polityki agentów Wazuh 5.0 (/etc/wazuh-manager/shared/<GRUPA>/agent.conf).
  * Każdy plik posiada pojedynczy korzeń <agent_config os="...">, dzięki czemu przechodzi rygorystyczną
  * walidację zarówno xmllint, jak i /var/wazuh-manager/bin/verify-agent-conf.
- * UWAGA Wazuh 5.0:
- *  - Sekcja <anti_tampering> występuje wyłącznie w grupach os="Linux" (agent Windows nie uruchomi się z tym tagiem).
- *  - Wewnątrz <agent> w pliku agent.conf dozwolony jest wyłącznie pod-element <batch>.
+ *
+ * Zasady specyfikacji Wazuh 5.0 egzekwowane w tym module:
+ *  - Sekcja <anti_tampering> występuje wyłącznie w grupach os="Linux".
+ *  - Wewnątrz <agent> w centralnym pliku agent.conf dozwolony jest wyłącznie pod-element <batch>.
+ *  - Sekcja <active-response> oraz <allowlist> w Wazuh 5.0 odczytywana jest wyłącznie z lokalnego ossec.conf
+ *    na końcówce (szablony w system/local-agent-ossec.conf oraz docs/AGENTS-ENROLLMENT.md).
+ *  - Moduły chmurowe wymagające kluczy API umieszczane są wyłącznie w lokalnym ossec.conf serwera SIEM.
  */
 
 const { computeBatchValues } = require('../validators');
@@ -63,90 +67,10 @@ function generateWazuhSelfGroup(a, batch) {
   </localfile>`
     : '';
 
-  const selectedClouds = Array.isArray(a.cloud_integrations_selected) ? a.cloud_integrations_selected : [];
-  const tenant = xmlEscape(a.cloud_tenant_or_org_id || 'corp-lab-tenant');
-  const cloudBlocks = [];
-
-  if (selectedClouds.includes('office365')) {
-    cloudBlocks.push(`
-  <office365>
-    <enabled>yes</enabled>
-    <interval>5m</interval>
-    <curl_max_size>10M</curl_max_size>
-    <only_future_events>yes</only_future_events>
-    <api_auth>
-      <tenant_id>${tenant}</tenant_id>
-      <client_id>__SET_IN_LOCAL_KEYSTORE_OR_FILE_SEE_SECRETS_MD__</client_id>
-      <client_secret_path>/var/ossec/etc/secrets/o365_client.secret</client_secret_path>
-      <api_type>commercial</api_type>
-    </api_auth>
-    <subscriptions>
-      <subscription>Audit.AzureActiveDirectory</subscription>
-      <subscription>Audit.Exchange</subscription>
-      <subscription>Audit.SharePoint</subscription>
-      <subscription>Audit.General</subscription>
-    </subscriptions>
-  </office365>`);
-  }
-
-  if (selectedClouds.includes('ms_graph')) {
-    cloudBlocks.push(`
-  <ms-graph>
-    <enabled>yes</enabled>
-    <only_future_events>yes</only_future_events>
-    <curl_max_size>10M</curl_max_size>
-    <run_on_start>yes</run_on_start>
-    <interval>5m</interval>
-    <version>v1.0</version>
-    <api_auth>
-      <client_id>__SET_CLIENT_ID_SEE_SECRETS_MD__</client_id>
-      <tenant_domain>${tenant}</tenant_domain>
-      <secret_value_path>/var/ossec/etc/secrets/msgraph.secret</secret_value_path>
-      <api_type>global</api_type>
-    </api_auth>
-    <resource>
-      <name>security</name>
-      <relationship>alerts_v2</relationship>
-      <relationship>incidents</relationship>
-    </resource>
-  </ms-graph>`);
-  }
-
-  if (selectedClouds.includes('aws_s3')) {
-    cloudBlocks.push(`
-  <wodle name="aws-s3">
-    <disabled>no</disabled>
-    <interval>10m</interval>
-    <run_on_start>yes</run_on_start>
-    <skip_on_error>yes</skip_on_error>
-    <bucket type="cloudtrail">
-      <name>${tenant}-cloudtrail-logs</name>
-      <aws_profile>wazuh-readonly</aws_profile>
-    </bucket>
-  </wodle>`);
-  }
-
-  if (selectedClouds.includes('github_audit')) {
-    cloudBlocks.push(`
-  <github>
-    <enabled>yes</enabled>
-    <interval>10m</interval>
-    <time_delay>1m</time_delay>
-    <curl_max_size>10M</curl_max_size>
-    <only_future_events>yes</only_future_events>
-    <api_auth>
-      <org_name>${tenant}</org_name>
-      <api_token_path>/var/ossec/etc/secrets/github_audit.token</api_token_path>
-    </api_auth>
-    <api_parameters>
-      <event_type>all</event_type>
-    </api_parameters>
-  </github>`);
-  }
-
   return `<!--
   Plik docelowy: /etc/wazuh-manager/shared/wazuh-self/agent.conf
-  Grupa samo-monitoringu serwera Ubuntu 26.04 LTS hostującego Wazuh 5.0 (ochrona integralności SIEM)
+  Grupa samo-monitoringu serwera Ubuntu 26.04 LTS hostującego Wazuh 5.0 (ochrona integralności SIEM).
+  Kolektory chmurowe oraz sekcja <active-response><allowlist> skonfigurowane są lokalnie w /var/ossec/etc/ossec.conf.
 -->
 <agent_config os="Linux">
   <agent>
@@ -170,7 +94,9 @@ function generateWazuhSelfGroup(a, batch) {
     <nodiff>/etc/wazuh-indexer/certs/indexer-key.pem</nodiff>
     <nodiff>/etc/wazuh-indexer/certs/admin-key.pem</nodiff>
     <nodiff>/etc/wazuh-dashboard/certs/dashboard-key.pem</nodiff>
+    <nodiff type="sregex">\\.key$|\\.secret$|\\.token$</nodiff>
     <ignore>/etc/wazuh-manager/enrollment_tokens.json</ignore>
+    <ignore>/var/ossec/etc/secrets</ignore>
   </syscheck>
 
   <localfile>
@@ -186,7 +112,7 @@ function generateWazuhSelfGroup(a, batch) {
   <localfile>
     <log_format>syslog</log_format>
     <location>/var/wazuh-manager/logs/api.log</location>
-  </localfile>${remoteSyslogBlock}${cloudBlocks.join('\n')}
+  </localfile>${remoteSyslogBlock}
 
   <sca>
     <enabled>yes</enabled>
@@ -238,6 +164,7 @@ function generateLinuxGroup(a, batch, isDmz) {
 
   const commandBlocks = a.linux_command_monitoring
     ? `
+  <!-- Wymaga wazuh_command.remote_commands=1 w /var/ossec/etc/local_internal_options.conf na agencie (docs/AGENTS-ENROLLMENT.md) -->
   <wodle name="command">
     <disabled>no</disabled>
     <tag>listening-ports-audit</tag>
@@ -289,11 +216,11 @@ function generateLinuxGroup(a, batch, isDmz) {
     <directories ${fimAttr(a.linux_fim_mode, false)}>/etc,/bin,/sbin,/usr/bin,/usr/sbin</directories>${dmzFimLine}${customFimLine}
     <nodiff>/etc/shadow</nodiff>
     <nodiff>/etc/gshadow</nodiff>
-    <nodiff type="sregex">\.key$|\.pem$|\.p12$|\.kdbx$</nodiff>
+    <nodiff type="sregex">\\.key$|\\.pem$|\\.p12$|\\.kdbx$</nodiff>
     <ignore>/etc/mtab</ignore>
     <ignore>/etc/hosts.deny</ignore>
     <ignore>/etc/adjtime</ignore>
-    <ignore type="sregex">\.swp$|~$</ignore>
+    <ignore type="sregex">\\.swp$|~$</ignore>
   </syscheck>
 
   <rootcheck>
@@ -329,10 +256,6 @@ ${a.linux_collect_auditd_logs ? `
     <interval>${xmlEscape(a.linux_sca_interval || '12h')}</interval>
     <skip_nfs>yes</skip_nfs>
   </sca>
-
-  <active-response>
-    <disabled>${yn(!a.active_response_enabled)}</disabled>
-  </active-response>
 
 ${buildSyscollectorBlock(a.syscollector_scan_interval, false)}
 </agent_config>
@@ -428,7 +351,9 @@ function generateWindowsGroup(a, batch, role) {
 
   return `<!--
   Plik docelowy: /etc/wazuh-manager/shared/${groupName}/agent.conf
-  UWAGA Wazuh 5.0: Sekcja <anti_tampering> jest celowo pominięta (obsługiwana wyłącznie przez pakiety DEB/RPM Linux).
+  UWAGA Wazuh 5.0:
+   - Sekcja <anti_tampering> jest pominięta (obsługiwana wyłącznie przez pakiety DEB/RPM Linux).
+   - Sekcja <active-response> oraz <allowlist> konfigurowana jest w lokalnym ossec.conf agenta (docs/AGENTS-ENROLLMENT.md).
 -->
 <agent_config os="Windows">
   <agent>
@@ -442,7 +367,7 @@ function generateWindowsGroup(a, batch, role) {
     <disabled>no</disabled>
     <frequency>3600</frequency>
     <max_eps>100</max_eps>${roleSpecificFim}${registryBlock}
-    <ignore type="sregex">\.log$|\.tmp$|\.etl$</ignore>
+    <ignore type="sregex">\\.log$|\\.tmp$|\\.etl$</ignore>
   </syscheck>
 
   <localfile>
@@ -475,10 +400,6 @@ ${a.windows_defender_channel ? `
     <scan_on_start>yes</scan_on_start>
     <interval>12h</interval>
   </sca>
-
-  <active-response>
-    <disabled>${yn(!a.windows_active_response_enabled_agent || !a.active_response_enabled)}</disabled>
-  </active-response>
 
 ${buildSyscollectorBlock(a.syscollector_scan_interval, Boolean(a.windows_syscollector_hotfixes))}
 </agent_config>

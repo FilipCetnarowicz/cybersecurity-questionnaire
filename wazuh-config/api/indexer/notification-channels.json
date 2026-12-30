@@ -1,17 +1,19 @@
 {
-  "config_id": "soc-alert-channel-wazuh5-pentest-bench",
-  "config": {
-    "name": "SOAR / Incident Response Webhook (wazuh5-pentest-bench)",
-    "description": "Integracja HTTPS z platformą SOAR (Shuffle / TheHive / Jira)",
-    "config_type": "webhook",
-    "is_enabled": true,
-    "webhook": {
-      "url": "https://soar.lab.internal/api/v1/hooks/wazuh5",
-      "header_params": {
-        "Content-Type": "application/json",
-        "X-SOAR-Token": "__WEBHOOK_SECRET_INJECTED_AT_DEPLOY_TIME__"
-      },
-      "method": "POST"
+  "channel": {
+    "config_id": "soc-alert-channel-wazuh5-pentest-bench",
+    "config": {
+      "name": "SOAR / Incident Response Webhook (wazuh5-pentest-bench)",
+      "description": "Integracja HTTPS z platformą SOAR (Shuffle / TheHive / Jira)",
+      "config_type": "webhook",
+      "is_enabled": true,
+      "webhook": {
+        "url": "https://soar.lab.internal/api/v1/hooks/wazuh5",
+        "header_params": {
+          "Content-Type": "application/json",
+          "X-SOAR-Token": "__WEBHOOK_SECRET_INJECTED_AT_DEPLOY_TIME__"
+        },
+        "method": "POST"
+      }
     }
   }
 }

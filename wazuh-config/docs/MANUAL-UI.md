@@ -4,7 +4,7 @@ Zgodnie z przyjętą hierarchią IaC (1. Pliki -> 2. REST API -> 3. Interfejs WW
 
 ## 1. Weryfikacja połączenia Dashboard <-> Server API
 1. Zaloguj się do `https://wazuh-bench.lab.internal:443` jako `admin` (hasło `WAZUH_INDEXER_ADMIN_PASSWORD` z sejfu).
-2. Przejdź do **Dashboard management -> Server API** i potwierdź, że karta `default` (`https://localhost:55000`) ma status **Online**.
+2. Przejdź do **Dashboard management -> Server API** i potwierdź, że karta `default` (`https://localhost:55000`, `run_as: true`) ma status **Online**.
 
 ## 2. Walidacja Log Test i promocja przestrzeni `Draft -> Test -> Custom` w Ruleset Management
 W Wazuh 5.0 promocja zawartości z przestrzeni `Draft` do produkcyjnej przestrzeni `Custom` posiada interaktywną bramkę bezpieczeństwa z podglądem elementów oznaczonych do nadpisania:
@@ -14,10 +14,10 @@ W Wazuh 5.0 promocja zawartości z przestrzeni `Draft` do produkcyjnej przestrze
 4. Kliknij **Space actions -> Promote**, wpisz `promote`, aby przenieść zawartość do przestrzeni **Test**.
 5. Otwórz **Ruleset management -> Log test**, przełącz przestrzeń na **Test**, wybierz integrację `corp-pentest-custom` i wklej przykładowy log HTTP/JSON w celu potwierdzenia poprawnej ekstrakcji pól WCS i dopasowania reguły Sigma.
 6. Wróć do **Overview** (w przestrzeni **Test**), wybierz **Space actions -> Promote** i wypromuj przetestowaną zawartość do przestrzeni **Custom**.
-7. W **Ruleset management -> Detectors -> Create detector** powiąż aktywowaną integrację przestrzeni **Custom** z indeksem `wazuh-events-v5-system-activity` (interwał: `1m`).
+7. W **Ruleset management -> Detectors** zweryfikuj lub aktywuj detektor `wazuh5-pentest-custom-detector-wazuh5-pentest-bench` na indeksach `wazuh-events-v5-*` (interwał: `1m`).
 
 
 
 ## 5. Przygotowanie widoku Case Management na czas porównania pentestowego
 1. Przejdź do **Threat intelligence -> Threat Hunting -> Findings** i zapisz filtr widoku dla grupy obserwowanych hostów testowych.
-2. Podczas pentestu otwieraj incydenty przyciskiem **Open case** bezpośrednio z wybranych rekordów *Findings*, co ułatwi zestawienie czasów detekcji (MTTD) ze starą instancją.
+2. Podczas pentestu otwieraj incydenty przyciskiem **Open case** bezpośrednio z wybranych rekordów *Findings*, co ułatwi zestawienie czasów detekcji (MTTD) z dotychczasową instancją.

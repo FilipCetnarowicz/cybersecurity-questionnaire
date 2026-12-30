@@ -1,12 +1,12 @@
 # Plik docelowy (1:1): /etc/wazuh-indexer/opensearch.yml
-# Silnik: Wazuh Indexer 5.0 (OpenSearch 3.6+) na Ubuntu 26.04 LTS
+# Silnik: Wazuh Indexer 5.0 (OpenSearch 3.x) na Ubuntu 26.04 LTS
 # Bezpośredni dostęp wychodzący HTTPS dla synchronizacji Wazuh CTI
 
 network.host: "127.0.0.1"
-node.name: "indexer-01"
+node.name: "node-1"
 cluster.name: "wazuh-pentest-indexer"
 cluster.initial_cluster_manager_nodes:
-  - "indexer-01"
+  - "node-1"
 
 bootstrap.memory_lock: true
 path.data: /var/lib/wazuh-indexer
@@ -27,12 +27,14 @@ plugins.security.ssl.transport.pemkey_filepath: /etc/wazuh-indexer/certs/indexer
 plugins.security.ssl.transport.pemtrustedcas_filepath: /etc/wazuh-indexer/certs/root-ca.pem
 plugins.security.ssl.transport.enforce_hostname_verification: false
 
+# Kolejność pól RFC2253 wymagana przez wtyczkę OpenSearch Security w Wazuh 5.0
+# (04-configure-indexer.sh dodatkowo weryfikuje i synchronizuje DN z faktycznym certyfikatem X.509)
 plugins.security.authcz.admin_dn:
-  - "CN=admin,OU=Wazuh,O=Wazuh,L=California,C=US"
+  - "C=US,L=California,O=Wazuh,OU=Wazuh,CN=admin"
 plugins.security.nodes_dn:
-  - "CN=indexer-01,OU=Wazuh,O=Wazuh,L=California,C=US"
-  - "CN=indexer,OU=Wazuh,O=Wazuh,L=California,C=US"
-  - "CN=node-1,OU=Wazuh,O=Wazuh,L=California,C=US"
+  - "C=US,L=California,O=Wazuh,OU=Wazuh,CN=node-1"
+  - "C=US,L=California,O=Wazuh,OU=Wazuh,CN=indexer"
+  - "C=US,L=California,O=Wazuh,OU=Wazuh,CN=wazuh-bench.lab.internal"
 
 plugins.security.allow_default_init_securityindex: true
 plugins.security.restapi.roles_enabled:

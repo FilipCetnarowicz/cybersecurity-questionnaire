@@ -180,7 +180,7 @@ const QUESTIONS = [
     unit: 'vCPU',
     label: 'Ile rdzeni vCPU przydzielono maszynie Ubuntu 26.04 (minimum 4 vCPU dla All-in-One)?',
     default: 8,
-    hint: 'Determinuje liczbę wątków silnika normalizacji, równoległość sincronizacji CVE (numSlices) oraz pule wątków OpenSearch 3.'
+    hint: 'Determinuje liczbę wątków silnika normalizacji, równoległość synchronizacji CVE (numSlices) oraz pule wątków OpenSearch 3.'
   },
   {
     id: 'vm_ram_gb',
@@ -231,28 +231,28 @@ const QUESTIONS = [
     code: 'Q011',
     section: 's01',
     priority: 1,
-    target: 'Walidator zasobów / wazuh-manager.conf',
+    target: 'Walidator zasobów & manager/wazuh-manager-internal-options.conf',
     type: 'number',
     min: 1,
     max: 500,
     unit: 'hostów',
     label: 'Szacowana liczba monitorowanych serwerów (Linux / Windows Server / DC) w środowisku testowym:',
     default: 20,
-    hint: 'Serwery generują średnio 2–4x więcej zdarzeń i findings na sekundę niż stacje robocze.'
+    hint: 'Serwery generują średnio 2–4x więcej zdarzeń i findings na sekundę niż stacje robocze; skaluje też limity remoted.max_parallel_connections i authd.max_agents.'
   },
   {
     id: 'expected_workstation_agents',
     code: 'Q012',
     section: 's01',
     priority: 1,
-    target: 'Walidator zasobów',
+    target: 'Walidator zasobów & manager/wazuh-manager-internal-options.conf',
     type: 'number',
     min: 0,
     max: 500,
     unit: 'hostów',
     label: 'Szacowana liczba monitorowanych stacji roboczych (Windows / Linux / macOS) w środowisku testowym:',
     default: 15,
-    hint: 'Służy do oszacowania zapotrzebowania na pamięć JVM, deskryptory plików oraz przestrzeń dyskową ISM.'
+    hint: 'Służy do oszacowania zapotrzebowania na pamięć JVM, limity połączeń równoległych remoted oraz przestrzeń dyskową ISM.'
   },
   {
     id: 'host_timezone',
@@ -283,12 +283,12 @@ const QUESTIONS = [
     code: 'Q015',
     section: 's01',
     priority: 2,
-    target: 'opensearch.yml / systemd override',
+    target: 'indexer/jvm.options.d/proxy.options & /etc/default/wazuh-indexer',
     type: 'text',
     label: 'Adres wychodzącego proxy HTTP/HTTPS (jeśli serwer Wazuh nie ma bezpośredniego wyjścia do Internetu po feed CTI/CVE; puste jeśli dostęp bezpośredni):',
     default: '',
     placeholder: 'http://proxy.lab.internal:3128',
-    hint: 'W Wazuh 5.0 moduł Content Manager w Indexerze pobiera reguły, dekodery, IOC ThreatFox i bazę CVE z chmury Wazuh CTI.'
+    hint: 'W Wazuh 5.0 moduł Content Manager w Indexerze pobiera reguły, dekodery, IOC ThreatFox i bazę CVE z chmury Wazuh CTI przez parametry JVM oraz /etc/default/wazuh-indexer.'
   },
   {
     id: 'disable_apt_repo_after_install',
@@ -325,7 +325,7 @@ const QUESTIONS = [
     code: 'Q018',
     section: 's02',
     priority: 2,
-    target: 'scripts/03-setup-pki.sh',
+    target: 'scripts/03-setup-pki.sh & docs/SECRETS.md',
     type: 'select',
     label: 'Parametry kryptograficzne lokalnie generowanych kluczy i certyfikatów PKI:',
     default: 'rsa_4096',
@@ -334,19 +334,19 @@ const QUESTIONS = [
       { value: 'rsa_4096', label: 'RSA 4096-bit + SHA-384 (maksymalna kompatybilność z OpenSearch 3 i narzędziami Wazuh)' },
       { value: 'ecdsa_p384', label: 'ECDSA P-384 (secp384r1) + SHA-384 (wyższa wydajność TLS handshake)' }
     ],
-    hint: 'Określa siłę kluczy przy wymuszonej regeneracji dodatkowych certyfikatów pomocniczych.'
+    hint: 'Używane przez 03-setup-pki.sh podczas generowania/rotacji dedykowanego lokalnego Root CA oraz certyfikatów serwerowych z pełnym SAN.'
   },
   {
     id: 'local_cert_validity_days',
     code: 'Q019',
     section: 's02',
     priority: 3,
-    target: 'scripts/03-setup-pki.sh',
+    target: 'scripts/03-setup-pki.sh & docs/SECRETS.md',
     type: 'number',
     min: 30,
     max: 3650,
     unit: 'dni',
-    label: 'Okres ważności generowanych lokalnie certyfikatów serwerowych (dni):',
+    label: 'Okres ważności generowanych lokalnie certyfikatów serwerowych X.509 (dni):',
     default: 365,
     showIf: { field: 'pki_strategy', equals: 'local_ca' },
     hint: '365 dni spełnia standardy audytowe (CAB Forum / CIS) przy zachowaniu bezobsługowości w trakcie kampanii pentestowej.'
@@ -485,7 +485,7 @@ const QUESTIONS = [
     code: 'Q029',
     section: 's02',
     priority: 1,
-    target: 'indexer/opensearch.yml (network.host)',
+    target: 'indexer/opensearch.yml (network.host) & firewall (9200/TCP)',
     type: 'boolean',
     label: 'Czy Wazuh Indexer REST API (9200/TCP) ma nasłuchiwać na interfejsie sieciowym (zamiast wyłącznie 127.0.0.1)?',
     default: false,
@@ -507,11 +507,11 @@ const QUESTIONS = [
     code: 'Q031',
     section: 's02',
     priority: 1,
-    target: 'system/local-agent-ossec.conf & shared/wazuh-self/agent.conf',
+    target: 'system/local-agent-ossec.conf & agents/groups/wazuh-self/agent.conf',
     type: 'boolean',
     label: 'Czy zainstalować i zarejestrować lokalny pakiet wazuh-agent na samym serwerze Ubuntu 26.04 w celu monitorowania integralności serwera SIEM?',
     default: true,
-    hint: 'W Wazuh 5.0 serwer manager nie monitoruje już sam siebie automatycznie — lokalny agent wykryje próby kompromitacji samego serwera Wazuh podczas pentestu.'
+    hint: 'W Wazuh 5.0 telemetrię bezpieczeństwa samego hosta serwera SIEM zbiera lokalny pakiet wazuh-agent — wykryje on próby kompromitacji serwera Wazuh podczas pentestu.'
   },
   {
     id: 'harden_ubuntu_sshd_and_auditd',
@@ -559,7 +559,7 @@ const QUESTIONS = [
     code: 'Q035',
     section: 's03',
     priority: 3,
-    target: 'wazuh-manager.conf (<remote><https><max_body_size>)',
+    target: 'wazuh-manager.conf (<max_body_size>) & wazuh-manager-internal-options.conf',
     type: 'select',
     label: 'Maksymalny dopuszczalny rozmiar pojedynczego żądania HTTP z paczką zdarzeń od agenta (max_body_size):',
     default: '10M',
@@ -568,7 +568,7 @@ const QUESTIONS = [
       { value: '10M', label: '10M (domyślny złoty środek dla batchingu Wazuh 5.0)' },
       { value: '25M', label: '25M (dla serwerów AD/Sysmon wysyłających duże paczki po chwilowej utracie łączności)' }
     ],
-    hint: 'Musi być większy niż parametr <agent><batch><size> w grupach agentów, aby paczki nie były odrzucane.'
+    hint: 'Musi być większy niż parametr <agent><batch><size> w grupach agentów; generator automatycznie synchronizuje z nim również remoted.auth_max_body_size.'
   },
   {
     id: 'https_enroll_rate_limit',
@@ -599,47 +599,45 @@ const QUESTIONS = [
     hint: 'Chroni wątek HTTPS remoted przed wyczerpaniem zasobów nieautoryzowanymi odpytaniami o certyfikat CA.'
   },
   {
-    id: 'enable_legacy_4x_listener',
+    id: 'remoted_max_handshakes_per_source',
     code: 'Q038',
     section: 's03',
     priority: 2,
-    target: 'wazuh-manager.conf (<remote><legacy>)',
-    type: 'boolean',
-    label: 'Czy włączyć kompatybilność wsteczną dla starszych agentów 4.x na porcie 1514/TCP (<remote><legacy>)?',
-    default: false,
-    hint: 'W czystym wdrożeniu Wazuh 5.0 wyłączenie legacy listenera całkowicie zamyka porty 1514 i 1515, wymuszając wyłącznie nowoczesny kanał HTTPS 1517 (TLS 1.3).'
+    target: 'manager/wazuh-manager-internal-options.conf (remoted.max_handshakes_per_source)',
+    type: 'number',
+    min: 4,
+    max: 512,
+    unit: 'połączeń/IP',
+    label: 'Limit równoległych uzgodnień TLS 1.3 handshake z jednego źródłowego adresu IP (remoted.max_handshakes_per_source):',
+    default: 32,
+    hint: 'Zabezpiecza listener HTTPS 1517 przed atakami wyczerpania CPU kryptograficznego (TLS handshake flood) z pojedynczego hosta w sieci.'
   },
   {
-    id: 'legacy_listener_port',
+    id: 'agent_module_inventory_limit',
     code: 'Q039',
     section: 's03',
     priority: 3,
-    target: 'wazuh-manager.conf (<remote><legacy><port>)',
-    type: 'number',
-    min: 1024,
-    max: 65535,
-    unit: 'TCP',
-    label: 'Port listenera legacy (jeśli kompatybilność wsteczna jest włączona):',
-    default: 1514,
-    showIf: { field: 'enable_legacy_4x_listener', equals: true },
-    hint: 'Używany wyłącznie po protokole TCP; protokół UDP jest odradzany z uwagi na brak gwarancji dostarczenia.'
+    target: 'manager/wazuh-manager-internal-options.conf (fim.*_limit / syscollector.*_limit)',
+    type: 'select',
+    label: 'Centralny limit rekordów baz FIM, Syscollector i SCA dystrybuowany przez Managera do wszystkich agentów Wazuh 5.0:',
+    default: '50000',
+    options: [
+      { value: '30000', label: '30 000 obiektów na moduł (oszczędny profil pamięciowy dla mniejszych maszyn)' },
+      { value: '50000', label: '50 000 obiektów na moduł (zalecany balans dla serwerów Linux/Windows i FIM)' },
+      { value: '100000', label: '100 000 obiektów na moduł (rozbudowane serwery aplikacyjne, IIS/WWW i głębokie drzewa plików)' }
+    ],
+    hint: 'W Wazuh 5.0 proces wazuh-manager-remoted centralnie narzuca podłączonym agentom limity synchronizacji tabel FIM, pakietów i testów CIS.'
   },
   {
-    id: 'legacy_queue_size',
+    id: 'auth_disable_shared_password',
     code: 'Q040',
     section: 's03',
-    priority: 4,
-    target: 'wazuh-manager.conf (<remote><legacy><queue_size>)',
-    type: 'select',
-    label: 'Rozmiar kolejki wiadomości dla listenera legacy (queue_size):',
-    default: '131072',
-    showIf: { field: 'enable_legacy_4x_listener', equals: true },
-    options: [
-      { value: '65536', label: '65536 (oszczędność RAM przy małej liczbie hostów legacy)' },
-      { value: '131072', label: '131072 (domyślny bufor produkcyjny)' },
-      { value: '262144', label: '262144 (maksymalny zalecany rozmiar bez ostrzeżenia startowego)' }
-    ],
-    hint: 'Kolejka alokowana jest w całości przy starcie wazuh-manager-remoted.'
+    priority: 2,
+    target: 'wazuh-manager.conf (<auth><use_password>)',
+    type: 'boolean',
+    label: 'Czy wyłączyć statyczne hasło współdzielone rejestracji (<auth><use_password>no) i wymusić wyłącznie kryptograficzne tokeny rejestracyjne Wazuh 5.0?',
+    default: true,
+    hint: 'Eliminuje ryzyko kompromitacji statycznego hasła authd.pass — każdy token rejestracyjny posiada własny limit użyć, TTL i docelową grupę.'
   },
   {
     id: 'enrollment_token_embed_ca',
@@ -726,7 +724,7 @@ const QUESTIONS = [
     code: 'Q047',
     section: 's03',
     priority: 3,
-    target: 'wazuh-manager.conf (<global><agents_disconnection_time>)',
+    target: 'wazuh-manager.conf (<agents_disconnection_time>) & wazuh-manager-internal-options.conf',
     type: 'select',
     label: 'Po jakim czasie ciszy serwer oznacza agenta jako rozłączonego (agents_disconnection_time — ważny sygnał sabotażu podczas pentestu)?',
     default: '5m',
@@ -735,7 +733,7 @@ const QUESTIONS = [
       { value: '5m', label: '5m (optymalny balans między szybkością detekcji sabotażu a stabilnością sieci)' },
       { value: '15m', label: '15m (standardowa wartość domyślna Wazuh 5.0)' }
     ],
-    hint: 'Krótszy czas (5m zamiast 15m) pozwala szybciej zauważyć w Dashboardzie wyłączenie lub ubicie agenta na zaatakowanym hoście.'
+    hint: 'Krótszy czas (5m zamiast 15m) pozwala szybciej zauważyć sabotaż agenta; generator automatycznie dostraja też remoted.control_keepalive_throttle.'
   },
 
   // ============================================================================
@@ -746,7 +744,7 @@ const QUESTIONS = [
     code: 'Q048',
     section: 's04',
     priority: 2,
-    target: 'opensearch-security/config.yml & MANUAL-UI.md',
+    target: 'indexer/wazuh-indexer-security/config.yml & MANUAL-UI.md',
     type: 'select',
     label: 'Jaki dostawca tożsamości będzie używany do logowania analityków i administratorów w Wazuh Dashboard?',
     default: 'internal_only',
@@ -763,7 +761,7 @@ const QUESTIONS = [
     code: 'Q049',
     section: 's04',
     priority: 2,
-    target: 'opensearch-security/config.yml',
+    target: 'indexer/wazuh-indexer-security/config.yml',
     type: 'text',
     label: 'Adresy serwerów LDAPS (host:port, oddzielone przecinkami):',
     default: 'dc01.lab.internal:636',
@@ -776,7 +774,7 @@ const QUESTIONS = [
     code: 'Q050',
     section: 's04',
     priority: 2,
-    target: 'opensearch-security/config.yml & SECRETS.md',
+    target: 'indexer/wazuh-indexer-security/config.yml & SECRETS.md',
     type: 'text',
     label: 'Konto serwisowe Bind DN (tylko do odczytu katalogu LDAP/AD):',
     default: 'CN=svc-wazuh-ldap,OU=ServiceAccounts,DC=lab,DC=internal',
@@ -788,7 +786,7 @@ const QUESTIONS = [
     code: 'Q051',
     section: 's04',
     priority: 3,
-    target: 'opensearch-security/config.yml',
+    target: 'indexer/wazuh-indexer-security/config.yml',
     type: 'text',
     label: 'Ścieżka Base DN dla wyszukiwania użytkowników (userbase) w LDAP/AD:',
     default: 'OU=Users,DC=lab,DC=internal',
@@ -800,19 +798,19 @@ const QUESTIONS = [
     code: 'Q052',
     section: 's04',
     priority: 3,
-    target: 'opensearch-security/config.yml',
+    target: 'indexer/wazuh-indexer-security/config.yml',
     type: 'text',
     label: 'Ścieżka Base DN dla grup bezpieczeństwa (rolebase) w LDAP/AD:',
     default: 'OU=SecurityGroups,DC=lab,DC=internal',
     showIf: { field: 'auth_identity_provider', equals: 'ad_ldap' },
-    hint: 'Grupy pobrane z tego kontenera są mapowane na role w pliku roles_mapping.yml.'
+    hint: 'Grupy pobrane z tego kontenera są mapowane na role przez REST API OpenSearch Security.'
   },
   {
     id: 'oidc_connect_url',
     code: 'Q053',
     section: 's04',
     priority: 2,
-    target: 'opensearch-security/config.yml',
+    target: 'indexer/wazuh-indexer-security/config.yml',
     type: 'text',
     label: 'Adres URL dokumentu discovery OIDC (.well-known/openid-configuration):',
     default: 'https://sso.lab.internal/realms/secops/.well-known/openid-configuration',
@@ -824,7 +822,7 @@ const QUESTIONS = [
     code: 'Q054',
     section: 's04',
     priority: 2,
-    target: 'opensearch_dashboards.yml',
+    target: 'dashboard/opensearch_dashboards.yml',
     type: 'text',
     label: 'Identyfikator aplikacji OIDC (client_id):',
     default: 'wazuh-dashboard-pentest',
@@ -836,7 +834,7 @@ const QUESTIONS = [
     code: 'Q055',
     section: 's04',
     priority: 2,
-    target: 'opensearch-security/config.yml',
+    target: 'indexer/wazuh-indexer-security/config.yml',
     type: 'text',
     label: 'Adres URL metadanych IdP SAML 2.0 (lub ścieżka lokalna do pliku XML metadanych):',
     default: 'https://sso.lab.internal/FederationMetadata/2007-06/FederationMetadata.xml',
@@ -848,7 +846,7 @@ const QUESTIONS = [
     code: 'Q056',
     section: 's04',
     priority: 2,
-    target: 'opensearch-security/roles_mapping.yml',
+    target: 'api/indexer/security-roles-mapping.json & api/manager/rbac-*.json',
     type: 'text',
     label: 'Nazwa grupy zewnętrznej (AD/OIDC/SAML) mapowanej na pełne uprawnienia administracyjne platformy Wazuh:',
     default: 'GRP-Wazuh-Admins',
@@ -860,7 +858,7 @@ const QUESTIONS = [
     code: 'Q057',
     section: 's04',
     priority: 3,
-    target: 'opensearch-security/roles_mapping.yml',
+    target: 'api/indexer/security-roles-mapping.json',
     type: 'text',
     label: 'Nazwa grupy zewnętrznej (AD/OIDC/SAML) mapowanej na rolę analityka SOC (odczyt findings/events + zarządzanie Case Management):',
     default: 'GRP-SOC-Analysts',
@@ -872,7 +870,7 @@ const QUESTIONS = [
     code: 'Q058',
     section: 's04',
     priority: 2,
-    target: 'opensearch-security/roles.yml & api/manager/rbac-*.json',
+    target: 'api/indexer/security-roles.json & api/manager/rbac-*.json',
     type: 'boolean',
     label: 'Czy utworzyć dedykowaną rolę i konto tylko-do-odczytu (pentest_auditor) dla zespołu Purple Team / audytora porównującego skuteczność detekcji?',
     default: true,
@@ -1079,7 +1077,7 @@ const QUESTIONS = [
     code: 'Q073',
     section: 's05',
     priority: 2,
-    target: 'api/indexer/cluster-settings.json & detectors',
+    target: 'api/indexer/detector-pentest-custom.json & MANUAL-UI.md',
     type: 'select',
     label: 'Częstotliwość uruchamiania detektorów reguł Sigma w Security Analytics (wpływa na opóźnienie między zdarzeniem a pojawieniem się Finding):',
     default: '1m',
@@ -1088,7 +1086,7 @@ const QUESTIONS = [
       { value: '2m', label: 'Co 2 minuty (zbalansowane obciążenie CPU Indexera)' },
       { value: '5m', label: 'Co 5 minut (tryb oszczędzania zasobów na słabszych VM)' }
     ],
-    hint: 'W Wazuh 5.0 detekcja wykonywana jest cyklicznie w Indexerze — interwał 1m minimalizuje czas reakcji (MTTD) podczas testów na żywo.'
+    hint: 'W Wazuh 5.0 detekcja wykonywana jest cyklicznie przez detektory Security Analytics w Indexerze — interwał 1m minimalizuje MTTD podczas testów na żywo.'
   },
   {
     id: 'enable_local_index_snapshots',
@@ -1134,11 +1132,11 @@ const QUESTIONS = [
     code: 'Q077',
     section: 's05',
     priority: 5,
-    target: 'dashboard/opensearch_dashboards.yml',
+    target: 'dashboard/opensearch_dashboards.yml & cluster-settings.json',
     type: 'boolean',
-    label: 'Czy wyłączyć telemetrię UI i zewnętrzne połączenia informacyjne z poziomu przeglądarki Dashboardu?',
+    label: 'Czy wyłączyć telemetrię UI i zewnętrzne połączenia informacyjne z poziomu Dashboardu i Content Managera?',
     default: true,
-    hint: 'Eliminuje zbędne zapytania wychodzące z interfejsu analityka i redukuje szum w logach CSP/proxy.'
+    hint: 'Eliminuje zbędne zapytania telemetryczne z interfejsu analityka oraz wtyczki Content Manager w Indexerze.'
   },
 
   // ============================================================================
@@ -1258,7 +1256,7 @@ const QUESTIONS = [
     label: 'Czy zbierać strumień systemd-journald oraz logi uwierzytelniania i menedżera pakietów (/var/log/auth.log, /var/log/dpkg.log)?',
     default: true,
     showIf: { field: 'enable_linux_agents_monitoring', equals: true },
-    hint: 'W Ubuntu 24.04/26.04 natywny odczyt journald gwarantuje brak luk w logach usług systemd.'
+    hint: 'W Ubuntu 26.04 LTS natywny odczyt journald gwarantuje brak luk w logach usług systemd.'
   },
   {
     id: 'linux_web_server_logs_paths',
@@ -1277,12 +1275,12 @@ const QUESTIONS = [
     code: 'Q088',
     section: 's06',
     priority: 3,
-    target: 'agents/groups/linux-*/agent.conf (<wodle name="command">)',
+    target: 'local-agent-ossec.conf & linux-*/agent.conf (<wodle name="command">)',
     type: 'boolean',
     label: 'Czy włączyć cykliczny monitoring komend na Linuxie (wykrywanie nowych otwartych portów nasłuchujących ss -tulpn oraz nowych plików z bitem SUID/SGID)?',
     default: true,
     showIf: { field: 'enable_linux_agents_monitoring', equals: true },
-    hint: 'Wykrywa bindowane powłoki (bind shells) oraz klasyczne tylne furtki SUID pozostawione po eskalacji uprawnień.'
+    hint: 'Wykrywa bind shells oraz nowe binaria SUID; na zdalnych końcówkach wymaga jawnego zezwolenia wazuh_command.remote_commands=1 opisanego w AGENTS-ENROLLMENT.md.'
   },
   {
     id: 'linux_rootcheck_enabled',
@@ -1351,7 +1349,7 @@ const QUESTIONS = [
       { value: 'balanced', label: 'Zbalansowany domyślny: size=2M, interval=10s' },
       { value: 'high_throughput', label: 'Wysoka przepustowość: size=5M, interval=5s (dla bardzo obciążonych serwerów logów i AD)' }
     ],
-    hint: 'W Wazuh 5.0 sekcja <agent><batch> zastąpiła stare kolejki i jako jedyny element <agent> może być dystrybuowana centralnie w agent.conf.'
+    hint: 'W Wazuh 5.0 sekcja <agent><batch> steruje paczkowaniem telemetrii HTTPS 1517 i jest dystrybuowana centralnie w agent.conf.'
   },
 
   // ============================================================================
@@ -1538,12 +1536,12 @@ const QUESTIONS = [
     code: 'Q108',
     section: 's07',
     priority: 3,
-    target: 'agents/groups/windows-*/agent.conf (<active-response>)',
+    target: 'docs/AGENTS-ENROLLMENT.md (lokalny ossec.conf <active-response>)',
     type: 'boolean',
-    label: 'Czy pozostawić aktywnego demona wykonywania akcji Active Response na agentach Windows (<active-response><disabled>no)?',
+    label: 'Czy pozostawić aktywnego demona wykonywania akcji Active Response w lokalnym ossec.conf agentów Windows (<active-response><disabled>no)?',
     default: true,
     showIf: { field: 'enable_windows_agents_monitoring', equals: true },
-    hint: 'W dokumentacji Wazuh 5.0 zaleca się sterowanie Active Response w sekcji <active-response>, nigdy przez przestarzałe disable-active-response.'
+    hint: 'W Wazuh 5.0 sekcja <active-response> wraz z listą <allowlist> jest odczytywana wyłącznie z lokalnego pliku ossec.conf na końcówce (gotowy blok w AGENTS-ENROLLMENT.md).'
   },
   {
     id: 'syscollector_scan_interval',
@@ -1695,7 +1693,7 @@ const QUESTIONS = [
     type: 'boolean',
     label: 'Czy utworzyć monitor korelacyjny OpenSearch Alerting (per-bucket) wykrywający udane logowanie poprzedzone serią nieudanych prób z tego samego IP?',
     default: true,
-    hint: 'W Wazuh 5.0 korelacja wielozdarzeniowa realizowana jest przez per-bucket monitors na wazuh-findings-v5-* (odpowiednik dawnych reguł korelacyjnych).'
+    hint: 'W Wazuh 5.0 korelacja wielozdarzeniowa realizowana jest przez monitory per-bucket na strumieniach wazuh-findings-v5-* w module OpenSearch Alerting.'
   },
   {
     id: 'bruteforce_failed_threshold',
@@ -1788,9 +1786,9 @@ const QUESTIONS = [
     code: 'Q127',
     section: 's09',
     priority: 2,
-    target: 'active-response/*.py & api/indexer/active-responses/*.json',
+    target: 'active-response/*.py & api/indexer/active-response-channels.json',
     type: 'boolean',
-    label: 'Czy skonfigurować automatyczne akcje blokujące Active Response w Wazuh 5.0 (Active Response Monitors -> wazuh-active-responses)?',
+    label: 'Czy skonfigurować automatyczne akcje blokujące Active Response w Wazuh 5.0 (kanały OpenSearch Notifications + monitor Alerting)?',
     default: false,
     hint: 'Włącz jeśli testujesz aktywne blokowanie ataków (IPS/EDR); pozostaw wyłączone jeśli chcesz podczas pentestu cicho zaobserwować pełną ścieżkę ataku bez zbanowania pentestera na pierwszym skanie.'
   },
@@ -1799,7 +1797,7 @@ const QUESTIONS = [
     code: 'Q128',
     section: 's09',
     priority: 1,
-    target: 'active-response/custom-block-attacker-ip.py',
+    target: 'active-response/custom-block-attacker-ip.py & ossec.conf (<allowlist>)',
     type: 'text',
     label: 'Lista chronionych adresów IP / CIDR nigdy niepodlegających blokadzie Active Response (bramy, DNS, Kontrolery Domeny, serwer Wazuh):',
     default: '127.0.0.1,10.20.30.10,10.20.10.1,10.20.20.10',
@@ -1811,7 +1809,7 @@ const QUESTIONS = [
     code: 'Q129',
     section: 's09',
     priority: 3,
-    target: 'api/indexer/monitor-active-response-trigger.json',
+    target: 'api/indexer/active-response-channels.json (stateful timeout)',
     type: 'number',
     min: 60,
     max: 86400,
@@ -1826,7 +1824,7 @@ const QUESTIONS = [
     code: 'Q130',
     section: 's09',
     priority: 3,
-    target: 'active-response/custom-quarantine-host.py',
+    target: 'active-response/custom-quarantine-host.py & active-response-channels.json',
     type: 'boolean',
     label: 'Czy wygenerować również skrypt i regułę kwarantanny sieciowej skompromitowanego hosta Linux (odcięcie ruchu poza połączeniem HTTPS 1517 do Wazuh Managera)?',
     default: false,
@@ -1894,7 +1892,7 @@ const QUESTIONS = [
     code: 'Q135',
     section: 's09',
     priority: 3,
-    target: 'agents/groups/wazuh-self/agent.conf & SECRETS.md',
+    target: 'system/local-agent-ossec.conf & docs/SECRETS.md',
     type: 'multiselect',
     label: 'Które źródła chmurowe / SaaS mają zostać przygotowane do monitorowania przez moduły lokalnego agenta na serwerze (klucze API dodawane wg SECRETS.md)?',
     default: [],
@@ -1906,19 +1904,19 @@ const QUESTIONS = [
       { value: 'gcp_pubsub', label: 'Google Cloud Audit Logs (moduł gcp-pubsub)' },
       { value: 'github_audit', label: 'GitHub Enterprise / Organization Audit Logs (moduł github)' }
     ],
-    hint: 'Zaznacz tylko usługi faktycznie objęte zakresem testów — sekrety OAuth/API umieszczane są wyłącznie poza Gitem.'
+    hint: 'Konfiguruje wybrane kolektory w lokalnym pliku /var/ossec/etc/ossec.conf na serwerze Wazuh — sekrety OAuth/API umieszczane są wyłącznie poza Gitem.'
   },
   {
     id: 'cloud_tenant_or_org_id',
     code: 'Q136',
     section: 's09',
     priority: 4,
-    target: 'agents/groups/wazuh-self/agent.conf',
+    target: 'system/local-agent-ossec.conf',
     type: 'text',
-    label: 'Identyfikator tenanta chmurowego / nazwa organizacji GitHub lub bucketu S3 (jeśli wybrano integracje chmurowe):',
+    label: 'Identyfikator tenanta chmurowego / nazwa organizacji GitHub, projektu GCP lub prefiksu bucketu S3 (jeśli wybrano integracje chmurowe):',
     default: 'corp-lab-tenant',
     showIf: { field: 'cloud_integrations_selected', notEmpty: true },
-    hint: 'Jawny identyfikator organizacji/tenanta; klucze tajne (client_secret / api_token) pozostają poza repozytorium.'
+    hint: 'Jawny identyfikator organizacji/tenanta/projektu; klucze tajne (client_secret / api_token) pozostają poza repozytorium.'
   },
   {
     id: 'enable_alert_notifications',
@@ -2140,9 +2138,19 @@ const QUESTIONS = [
   }
 ];
 
-function isQuestionVisible(question, answers) {
-  if (!question.showIf) return true;
+const QUESTION_BY_ID = new Map(QUESTIONS.map((q) => [q.id, q]));
+
+function isQuestionVisible(question, answers, visited = new Set()) {
+  if (!question || !question.showIf) return true;
+  if (visited.has(question.id)) return true;
+  visited.add(question.id);
+
   const cond = question.showIf;
+  const parentQuestion = QUESTION_BY_ID.get(cond.field);
+  if (parentQuestion && !isQuestionVisible(parentQuestion, answers, visited)) {
+    return false;
+  }
+
   const val = answers[cond.field];
   if (Object.prototype.hasOwnProperty.call(cond, 'equals')) {
     return val === cond.equals;

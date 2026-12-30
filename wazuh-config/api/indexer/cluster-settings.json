@@ -1,7 +1,14 @@
 {
   "persistent": {
-    "plugins.content_manager.catalog.sync_interval": "60m",
-    "plugins.content_manager.catalog.create_detectors": true,
-    "plugins.content_manager.security_analytics.detector_interval": "1m"
+    "plugins.content_manager.catalog.sync_interval": 60,
+    "plugins.content_manager.telemetry.enabled": false,
+    "plugins.alerting.monitor.max_monitors": 50,
+    "plugins.security_analytics.max_detectors": 25,
+    "opensearch.notifications.core.http.host_deny_list": [
+      "127.0.0.0/8",
+      "169.254.0.0/16",
+      "::1/128",
+      "fe80::/10"
+    ]
   }
 }

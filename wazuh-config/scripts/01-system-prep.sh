@@ -9,7 +9,7 @@ require_root
 log_info "=== Etap 01: Przygotowanie systemu Ubuntu 26.04 LTS ==="
 
 if [[ "${DRY_RUN}" == "1" ]]; then
-  log_info "[DRY-RUN] Weryfikacja Ubuntu 26.04, sysctl, chrony NTP, auditd oraz firewalla."
+  log_info "[DRY-RUN] Weryfikacja Ubuntu 26.04, /etc/hosts, sysctl, chrony NTP, auditd oraz firewalla."
   exit 0
 fi
 
@@ -25,8 +25,14 @@ apt-get update -qq
 DEBIAN_FRONTEND=noninteractive apt-get install -y -qq \
   curl gnupg apt-transport-https openssl passwd iproute2 jq tar chrony ca-certificates libxml2-utils \
   auditd audispd-plugins \
-  rsyslog \
+  rsyslog rsyslog-gnutls \
   ufw
+
+# Zapewnienie lokalnej rozwiązywalności FQDN dla weryfikacji SAN TLS 1.3 lokalnego agenta
+if ! getent hosts "wazuh-bench.lab.internal" >/dev/null 2>&1; then
+  printf '%s\t%s\n' "10.20.30.10" "wazuh-bench.lab.internal" >> /etc/hosts
+  log_info "Dodano wpis 10.20.30.10 wazuh-bench.lab.internal do /etc/hosts."
+fi
 
 timedatectl set-timezone "Europe/Warsaw" || true
 

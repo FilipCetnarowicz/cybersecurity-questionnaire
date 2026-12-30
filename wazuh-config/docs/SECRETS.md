@@ -113,21 +113,29 @@ export WAZUH_WEBHOOK_SECRET="$(conjur variable get -i "${PREFIX}/webhook_secret"
 
 ---
 
-## Sekrety Dodatkowe (Konto Audytora Pentestu, PKI Firmowe, SSO i Chmura)
+## Sekrety Dodatkowe (Konto Audytora Pentestu, PKI, SSO, SMTP i Chmura)
 
-### 1. Ustawienie hasła dla roli tylko-do-odczytu `pentest_auditor`
+### 1. Utworzenie konta tylko-do-odczytu `pentest_auditor` przez REST API (bez nadpisywania `internal_users.yml`)
 
-Wygeneruj hash bcrypt narzędziem OpenSearch na serwerze i załaduj do klastra:
+Po wykonaniu `./deploy.sh --install` utwórz konto audytora Purple Team bez naruszania wbudowanych kont systemowych:
 
 ```bash
-AUDITOR_HASH="$(/usr/share/wazuh-indexer/plugins/opensearch-security/tools/hash.sh -p '<HASLO_AUDYTORA_Z_SEJFU>' | tail -n1)"
-sed -i "s|__REPLACE_WITH_BCRYPT_HASH_VIA_SECRETS_MD__|${AUDITOR_HASH}|g" /etc/wazuh-indexer/opensearch-security/internal_users.yml
-JAVA_HOME=/usr/share/wazuh-indexer/jdk /usr/share/wazuh-indexer/plugins/opensearch-security/tools/securityadmin.sh \
-  -f /etc/wazuh-indexer/opensearch-security/internal_users.yml -t internalusers \
-  -icl -nhnv \
-  -cacert /etc/wazuh-indexer/certs/root-ca.pem \
-  -cert /etc/wazuh-indexer/certs/admin.pem \
-  -key /etc/wazuh-indexer/certs/admin-key.pem
+AUDITOR_HASH="$(JAVA_HOME=/usr/share/wazuh-indexer/jdk /usr/share/wazuh-indexer/plugins/opensearch-security/tools/hash.sh -p '<HASLO_AUDYTORA_Z_SEJFU>' | tail -n1)"
+
+curl -fsSL --cacert /etc/wazuh-indexer/certs/root-ca.pem \
+  --cert /etc/wazuh-indexer/certs/admin.pem \
+  --key /etc/wazuh-indexer/certs/admin-key.pem \
+  -X PUT "https://127.0.0.1:9200/_plugins/_security/api/internalusers/pentest_auditor" \
+  -H "Content-Type: application/json" \
+  -d "{\"hash\":\"${AUDITOR_HASH}\",\"backend_roles\":[\"pentest_auditor\"],\"description\":\"Purple Team Read-Only Auditor\"}"
+```
+
+### 2. Dedykowane lokalne PKI (`local_ca`: `rsa_4096`, ważność `365` dni)
+
+Skrypt `scripts/03-setup-pki.sh` automatycznie weryfikuje i wystawia certyfikaty X.509 z pełnymi polami SAN (`DNS:wazuh-bench.lab.internal,IP:10.20.30.10`). Aby wymusić pełną regenerację par kluczy wg algorytmu `rsa_4096` z okresem ważności `365` dni (klucze Root CA przechowywane wyłącznie w `/root/wazuh-secrets/local-pki/` `0700`):
+
+```bash
+sudo WAZUH_FORCE_CUSTOM_PKI=1 ./deploy.sh --step 03
 ```
 
 
@@ -136,10 +144,11 @@ JAVA_HOME=/usr/share/wazuh-indexer/jdk /usr/share/wazuh-indexer/plugins/opensear
 
 ## Obowiązkowe Czyszczenie Plików Tymczasowych Po Wdrożeniu
 
-Po pomyślnym przejściu `./deploy.sh --install` każdy komponent przechowuje już poświadczenia we własnym szyfrowanym keystore (`wazuh-manager-keystore`, bazie RBAC oraz bazie OpenSearch Security). Usuń bezpiecznie jawne kopie robocze:
+Po pomyślnym przejściu `./deploy.sh --install` każdy komponent przechowuje już poświadczenia we własnym szyfrowanym keystore (`wazuh-manager-keystore`, bazie RBAC oraz indeksie bezpieczeństwa OpenSearch). Usuń bezpiecznie jawne kopie robocze:
 
 ```bash
-shred -u /root/wazuh-secrets/credentials.env
-shred -u /etc/wazuh-indexer/local.env /etc/wazuh-indexer/export/credentials.env 2>/dev/null || true
+shred -u /root/wazuh-secrets/credentials.env /root/wazuh-secrets/cloud.env 2>/dev/null || true
+shred -u /etc/wazuh-indexer/local.env /etc/wazuh-indexer/export/credentials.env /etc/wazuh-manager/export/credentials.env 2>/dev/null || true
 grep -E '^WAZUH_MANAGER_.*_CERT_SANS=' /etc/wazuh-manager/local.env > /etc/wazuh-manager/local.env.sans && mv /etc/wazuh-manager/local.env.sans /etc/wazuh-manager/local.env && chmod 0600 /etc/wazuh-manager/local.env
+grep -E '^WAZUH_DASHBOARD_CERT_SANS=' /etc/wazuh-dashboard/local.env > /etc/wazuh-dashboard/local.env.sans && mv /etc/wazuh-dashboard/local.env.sans /etc/wazuh-dashboard/local.env && chmod 0600 /etc/wazuh-dashboard/local.env
 ```

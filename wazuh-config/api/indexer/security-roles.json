@@ -1,0 +1,46 @@
+{
+  "roles": {
+    "soc_tier2_analyst": {
+      "cluster_permissions": [
+        "cluster_composite_ops_ro",
+        "cluster:admin/opendistro/alerting/alerts/get",
+        "cluster:admin/opendistro/alerting/alerts/ack"
+      ],
+      "index_permissions": [
+        {
+          "index_patterns": [
+            "wazuh-findings-v5-*",
+            ".ds-wazuh-findings-v5-*",
+            "wazuh-events-v5-*",
+            ".ds-wazuh-events-v5-*",
+            "wazuh-states-*"
+          ],
+          "allowed_actions": [
+            "read",
+            "search",
+            "get"
+          ]
+        }
+      ]
+    },
+    "pentest_purple_auditor": {
+      "cluster_permissions": [
+        "cluster_composite_ops_ro"
+      ],
+      "index_permissions": [
+        {
+          "index_patterns": [
+            "wazuh-findings-v5-*",
+            ".ds-wazuh-findings-v5-*",
+            "wazuh-states-vulnerabilities*",
+            "wazuh-states-sca*"
+          ],
+          "allowed_actions": [
+            "read",
+            "search"
+          ]
+        }
+      ]
+    }
+  }
+}

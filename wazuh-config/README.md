@@ -9,7 +9,8 @@ Katalog wygenerowany automatycznie z kwestionariusza `questionnaire-wazuh.html` 
 | **Platforma i OS** | Wazuh 5.0.0 Standalone (All-in-One) na **Ubuntu 26.04 LTS** (natywne pakiety APT, bez Dockera i bez Ansible) |
 | **FQDN / IP zarządczy** | `wazuh-bench.lab.internal` / `10.20.30.10` |
 | **Listener HTTPS agentów** | `10.20.30.10:1517` (TLS 1.3, grupy: `pq_hybrid_with_fallback`) |
-| **Zasoby VM i sterta JVM** | 8 vCPU, 16 GB RAM (`jvm.options`: `-Xms5g -Xmx5g`), dysk 250 GB (szacowane użycie: ~233 GB) |
+| **Skala monitorowanej floty** | **36 hostów** (20 serwerów + 15 stacji roboczych + 1 lokalny agent SIEM) |
+| **Zasoby VM i sterta JVM** | 8 vCPU, 16 GB RAM (`jvm.options`: `-Xms5g -Xmx5g`), dysk 250 GB (szacowane użycie: ~248 GB) |
 | **Model tożsamości i RBAC** | `internal_only`, Manager API `rbac_mode: white`, rola audytora pentestu: `TAK` |
 | **Retencja ISM** | Findings (`wazuh-findings-v5-*`): **90 dni** / Raw Events (`wazuh-events-v5-*`): **14 dni** (rollover `10gb`) |
 | **Aktywne grupy agentów** | `wazuh-self`, `linux-servers`, `linux-dmz`, `windows-servers`, `windows-dc`, `windows-workstations` |
@@ -17,12 +18,12 @@ Katalog wygenerowany automatycznie z kwestionariusza `questionnaire-wazuh.html` 
 
 ## Hierarchia Infrastructure as Code w katalogu `wazuh-config/`
 
-1. **Pliki główne 1:1 demonów i systemu** (`manager/`, `indexer/`, `dashboard/`, `system/`) — kopiowane bezpośrednio na docelowe ścieżki w `/etc/wazuh-*` i walidowane narzędziami `wazuh-manager-conf validate` oraz `wazuh-manager-apid -t`.
+1. **Pliki główne 1:1 demonów i systemu** (`manager/`, `indexer/`, `dashboard/`, `system/`) — kopiowane bezpośrednio na docelowe ścieżki w `/etc/wazuh-*` (w tym `wazuh-manager-internal-options.conf` oraz `wazuh-indexer-security/config.yml`) i walidowane narzędziami `wazuh-manager-conf validate` oraz `wazuh-manager-apid -t`.
 2. **Modularne grupy agentów i reguły detekcji** (`agents/groups/<grupa>/agent.conf`, `detection/decoders/*.yml`, `detection/sigma-rules/*.yml`, `active-response/*.py`).
-3. **Ładunki REST API** (`api/manager/*.json`, `api/indexer/*.json`) — aplikowane automatycznie przez skrypty `scripts/08-apply-api-configs.sh` oraz `scripts/09-deploy-detections.sh`.
+3. **Ładunki REST API** (`api/manager/*.json`, `api/indexer/*.json`) — aplikowane automatycznie i bezinwazyjnie przez skrypty `scripts/08-apply-api-configs.sh` oraz `scripts/09-deploy-detections.sh`.
 4. **Dokumentacja operacyjna poza Gitem**:
    - [`docs/SECRETS.md`](./docs/SECRETS.md) — procedura bezpiecznego wstrzyknięcia sekretów i certyfikatów poza GitHubem (**Bitwarden** oraz **HashiCorp Vault / CyberArk**).
-   - [`docs/AGENTS-ENROLLMENT.md`](./docs/AGENTS-ENROLLMENT.md) — generowanie tokenów rejestracyjnych Wazuh 5.0 i jednolinijkowce podpięcia hostów testowych Linux/Windows.
+   - [`docs/AGENTS-ENROLLMENT.md`](./docs/AGENTS-ENROLLMENT.md) — generowanie tokenów rejestracyjnych Wazuh 5.0, jednolinijkowce podpięcia hostów testowych Linux/Windows oraz bloki lokalnego `ossec.conf`.
    - [`docs/MANUAL-UI.md`](./docs/MANUAL-UI.md) — wyłącznie czynności weryfikacyjne i interaktywne w interfejsie Wazuh Dashboard.
 
 ## Szybkie Wdrożenie na Ubuntu 26.04 LTS

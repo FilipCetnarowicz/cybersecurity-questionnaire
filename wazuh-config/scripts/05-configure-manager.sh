@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Etap 05: Wdrożenie i walidacja wazuh-manager.conf, api.yaml oraz local_internal_options.conf
+# Etap 05: Wdrożenie i walidacja wazuh-manager.conf, api.yaml oraz wazuh-manager-internal-options.conf
 set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=lib/common.sh
@@ -31,7 +31,7 @@ install -m 0660 "${TMP_CONF}" "/etc/wazuh-manager/wazuh-manager.conf"
 chown root:wazuh-manager "/etc/wazuh-manager/wazuh-manager.conf"
 rm -f "${TMP_CONF}"
 
-install_config_file "${CONFIG_ROOT}/manager/local_internal_options.conf" "/etc/wazuh-manager/local_internal_options.conf" "root:wazuh-manager" "0640"
+install_config_file "${CONFIG_ROOT}/manager/wazuh-manager-internal-options.conf" "/etc/wazuh-manager/wazuh-manager-internal-options.conf" "root:wazuh-manager" "0640"
 install_config_file "${CONFIG_ROOT}/manager/api.yaml" "/var/wazuh-manager/api/configuration/api.yaml" "root:wazuh-manager" "0660"
 
 # Natywna walidacja schematu Wazuh 5.0 przed restartem usługi

@@ -2,7 +2,7 @@
 
 /**
  * Moduł 03: Customowe dekodery YAML (Wazuh Common Schema), reguły Sigma (Security Analytics)
- * oraz skrypty Active Response zgodne z architekturą Wazuh 5.0 (stateful JSON STDIN).
+ * oraz skrypty Active Response zgodne z architekturą Wazuh 5.0 (stateful JSON STDIN/STDOUT + logowanie + nftables/iptables).
  */
 
 function buildDecoders(a) {
@@ -544,18 +544,35 @@ function buildActiveResponseScripts(a) {
 """
 Wazuh 5.0 Stateful Active Response Script: custom-block-attacker-ip.py
 Lokalizacja docelowa na agencie Linux: /var/ossec/active-response/bin/custom-block-attacker-ip.py (root:wazuh, 0750)
-Obsługuje natywny protokół JSON STDIN/STDOUT Wazuh 5.0 (enable / check_keys -> continue|abort / disable)
-z twardą listą wykluczeń (whitelist) chroniącą infrastrukturę krytyczną.
+Obsługuje protokół JSON STDIN/STDOUT Wazuh 5.0 (enable -> check_keys -> continue|abort / disable),
+logowanie audytowe do /var/ossec/logs/active-responses.log oraz natywne nftables (Ubuntu 26.04) z fallbackiem do iptables.
 """
 
+from datetime import datetime, timezone
 import ipaddress
 import json
+from pathlib import Path
+import shutil
 import subprocess
 import sys
+
+LOG_FILE = Path("/var/ossec/logs/active-responses.log")
+NFT_TABLE = "wazuh_ar_block"
+NFT_SET = "blocked_v4"
 
 PROTECTED_NETWORKS = [
 ${whitelist.map((ip) => `    "${ip}",`).join('\n')}
 ]
+
+
+def write_ar_log(message: str) -> None:
+    ts = datetime.now(timezone.utc).strftime("%Y/%m/%d %H:%M:%S UTC")
+    try:
+        LOG_FILE.parent.mkdir(parents=True, exist_ok=True)
+        with LOG_FILE.open("a", encoding="utf-8") as handle:
+            handle.write(f"{ts} custom-block-attacker-ip.py: {message}\\n")
+    except OSError:
+        pass
 
 
 def is_protected(ip_str: str) -> bool:
@@ -563,7 +580,7 @@ def is_protected(ip_str: str) -> bool:
         addr = ipaddress.ip_address(ip_str)
     except ValueError:
         return True
-    if addr.is_loopback or addr.is_multicast or addr.is_unspecified:
+    if addr.version != 4 or addr.is_loopback or addr.is_multicast or addr.is_unspecified:
         return True
     for entry in PROTECTED_NETWORKS:
         try:
@@ -575,14 +592,69 @@ def is_protected(ip_str: str) -> bool:
     return False
 
 
+def block_ip(src_ip: str) -> None:
+    if shutil.which("nft"):
+        subprocess.run(["nft", "add", "table", "inet", NFT_TABLE], check=False)
+        subprocess.run(
+            ["nft", "add", "set", "inet", NFT_TABLE, NFT_SET, "{ type ipv4_addr; }"],
+            check=False,
+        )
+        subprocess.run(
+            [
+                "nft",
+                "add",
+                "chain",
+                "inet",
+                NFT_TABLE,
+                "input",
+                "{ type filter hook input priority -10; policy accept; }",
+            ],
+            check=False,
+        )
+        existing = subprocess.run(
+            ["nft", "list", "chain", "inet", NFT_TABLE, "input"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if f"@{NFT_SET} drop" not in existing.stdout:
+            subprocess.run(
+                ["nft", "add", "rule", "inet", NFT_TABLE, "input", "ip", "saddr", f"@{NFT_SET}", "drop"],
+                check=False,
+            )
+        subprocess.run(
+            ["nft", "add", "element", "inet", NFT_TABLE, NFT_SET, f"{{ {src_ip} }}"],
+            check=False,
+        )
+    elif shutil.which("iptables"):
+        subprocess.run(["iptables", "-I", "INPUT", "-s", src_ip, "-j", "DROP"], check=False)
+
+
+def unblock_ip(src_ip: str) -> None:
+    if shutil.which("nft"):
+        subprocess.run(
+            ["nft", "delete", "element", "inet", NFT_TABLE, NFT_SET, f"{{ {src_ip} }}"],
+            check=False,
+        )
+    elif shutil.which("iptables"):
+        subprocess.run(["iptables", "-D", "INPUT", "-s", src_ip, "-j", "DROP"], check=False)
+
+
 def main() -> int:
     raw = sys.stdin.readline()
     if not raw:
         return 1
     msg = json.loads(raw)
     command = msg.get("command")
-    src_ip = (msg.get("source") or {}).get("ip")
-    if not src_ip or is_protected(src_ip):
+    src_ip = (
+        (msg.get("source") or {}).get("ip")
+        or (((msg.get("parameters") or {}).get("alert") or {}).get("source") or {}).get("ip")
+    )
+    if not src_ip:
+        write_ar_log(f"Pominięto komendę {command}: brak pola source.ip w ładunku JSON")
+        return 0
+    if is_protected(src_ip):
+        write_ar_log(f"Zablokowano próbę nałożenia reguły na chroniony adres IP whitelisty: {src_ip}")
         return 0
 
     if command == "enable":
@@ -600,17 +672,14 @@ def main() -> int:
             return 1
         reply = json.loads(reply_raw)
         if reply.get("command") != "continue":
+            write_ar_log(f"Przerwano blokadę {src_ip} po odpowiedzi check_keys={reply.get('command')}")
             return 0
 
-        subprocess.run(
-            ["iptables", "-I", "INPUT", "-s", src_ip, "-j", "DROP"],
-            check=False,
-        )
+        block_ip(src_ip)
+        write_ar_log(f"Nałożono blokadę stateful dla źródłowego adresu IP: {src_ip}")
     elif command == "disable":
-        subprocess.run(
-            ["iptables", "-D", "INPUT", "-s", src_ip, "-j", "DROP"],
-            check=False,
-        )
+        unblock_ip(src_ip)
+        write_ar_log(f"Zdjęto blokadę stateful dla źródłowego adresu IP: {src_ip}")
     return 0
 
 
@@ -627,41 +696,93 @@ if __name__ == "__main__":
 Wazuh 5.0 Stateful Active Response Script: custom-quarantine-host.py
 Lokalizacja docelowa na agencie Linux: /var/ossec/active-response/bin/custom-quarantine-host.py (root:wazuh, 0750)
 Izoluje skompromitowany host sieciowo, pozostawiając wyłącznie kanał HTTPS (${managerIp}:${managerPort}) do Wazuh Managera.
-Po wygaśnięciu stateful timeout automatycznie zdejmuje łańcuch WAZUH_QUARANTINE.
+Obsługuje natywne nftables (Ubuntu 26.04 LTS) z fallbackiem do iptables oraz logowanie do /var/ossec/logs/active-responses.log.
 """
 
+from datetime import datetime, timezone
 import json
+from pathlib import Path
+import shutil
 import subprocess
 import sys
 
+LOG_FILE = Path("/var/ossec/logs/active-responses.log")
 WAZUH_MANAGER_IP = "${managerIp}"
 WAZUH_MANAGER_PORT = "${managerPort}"
-CHAIN = "WAZUH_QUARANTINE"
+NFT_QUARANTINE_TABLE = "wazuh_ar_quarantine"
+IPT_CHAIN = "WAZUH_QUARANTINE"
+
+
+def write_ar_log(message: str) -> None:
+    ts = datetime.now(timezone.utc).strftime("%Y/%m/%d %H:%M:%S UTC")
+    try:
+        LOG_FILE.parent.mkdir(parents=True, exist_ok=True)
+        with LOG_FILE.open("a", encoding="utf-8") as handle:
+            handle.write(f"{ts} custom-quarantine-host.py: {message}\\n")
+    except OSError:
+        pass
 
 
 def apply_quarantine() -> None:
-    subprocess.run(["iptables", "-N", CHAIN], check=False)
-    subprocess.run(["iptables", "-F", CHAIN], check=False)
-    subprocess.run(["iptables", "-A", CHAIN, "-i", "lo", "-j", "ACCEPT"], check=False)
-    subprocess.run(["iptables", "-A", CHAIN, "-o", "lo", "-j", "ACCEPT"], check=False)
-    subprocess.run(
-        ["iptables", "-A", CHAIN, "-d", WAZUH_MANAGER_IP, "-p", "tcp", "--dport", WAZUH_MANAGER_PORT, "-j", "ACCEPT"],
-        check=False,
-    )
-    subprocess.run(
-        ["iptables", "-A", CHAIN, "-s", WAZUH_MANAGER_IP, "-p", "tcp", "--sport", WAZUH_MANAGER_PORT, "-m", "conntrack", "--ctstate", "ESTABLISHED,RELATED", "-j", "ACCEPT"],
-        check=False,
-    )
-    subprocess.run(["iptables", "-A", CHAIN, "-j", "DROP"], check=False)
-    subprocess.run(["iptables", "-I", "INPUT", "1", "-j", CHAIN], check=False)
-    subprocess.run(["iptables", "-I", "OUTPUT", "1", "-j", CHAIN], check=False)
+    if shutil.which("nft"):
+        nft_spec = f"""
+table inet {NFT_QUARANTINE_TABLE} {{
+  chain input {{
+    type filter hook input priority -20; policy drop;
+    iif "lo" accept
+    ip saddr {WAZUH_MANAGER_IP} tcp sport {WAZUH_MANAGER_PORT} ct state established,related accept
+  }}
+  chain output {{
+    type filter hook output priority -20; policy drop;
+    oif "lo" accept
+    ip daddr {WAZUH_MANAGER_IP} tcp dport {WAZUH_MANAGER_PORT} accept
+  }}
+}}
+"""
+        subprocess.run(["nft", "delete", "table", "inet", NFT_QUARANTINE_TABLE], check=False)
+        subprocess.run(["nft", "-f", "-"], input=nft_spec, text=True, check=False)
+    elif shutil.which("iptables"):
+        subprocess.run(["iptables", "-N", IPT_CHAIN], check=False)
+        subprocess.run(["iptables", "-F", IPT_CHAIN], check=False)
+        subprocess.run(["iptables", "-A", IPT_CHAIN, "-i", "lo", "-j", "ACCEPT"], check=False)
+        subprocess.run(["iptables", "-A", IPT_CHAIN, "-o", "lo", "-j", "ACCEPT"], check=False)
+        subprocess.run(
+            ["iptables", "-A", IPT_CHAIN, "-d", WAZUH_MANAGER_IP, "-p", "tcp", "--dport", WAZUH_MANAGER_PORT, "-j", "ACCEPT"],
+            check=False,
+        )
+        subprocess.run(
+            [
+                "iptables",
+                "-A",
+                IPT_CHAIN,
+                "-s",
+                WAZUH_MANAGER_IP,
+                "-p",
+                "tcp",
+                "--sport",
+                WAZUH_MANAGER_PORT,
+                "-m",
+                "conntrack",
+                "--ctstate",
+                "ESTABLISHED,RELATED",
+                "-j",
+                "ACCEPT",
+            ],
+            check=False,
+        )
+        subprocess.run(["iptables", "-A", IPT_CHAIN, "-j", "DROP"], check=False)
+        subprocess.run(["iptables", "-I", "INPUT", "1", "-j", IPT_CHAIN], check=False)
+        subprocess.run(["iptables", "-I", "OUTPUT", "1", "-j", IPT_CHAIN], check=False)
 
 
 def lift_quarantine() -> None:
-    subprocess.run(["iptables", "-D", "INPUT", "-j", CHAIN], check=False)
-    subprocess.run(["iptables", "-D", "OUTPUT", "-j", CHAIN], check=False)
-    subprocess.run(["iptables", "-F", CHAIN], check=False)
-    subprocess.run(["iptables", "-X", CHAIN], check=False)
+    if shutil.which("nft"):
+        subprocess.run(["nft", "delete", "table", "inet", NFT_QUARANTINE_TABLE], check=False)
+    elif shutil.which("iptables"):
+        subprocess.run(["iptables", "-D", "INPUT", "-j", IPT_CHAIN], check=False)
+        subprocess.run(["iptables", "-D", "OUTPUT", "-j", IPT_CHAIN], check=False)
+        subprocess.run(["iptables", "-F", IPT_CHAIN], check=False)
+        subprocess.run(["iptables", "-X", IPT_CHAIN], check=False)
 
 
 def main() -> int:
@@ -682,10 +803,13 @@ def main() -> int:
         sys.stdout.flush()
         reply_raw = sys.stdin.readline()
         if not reply_raw or json.loads(reply_raw).get("command") != "continue":
+            write_ar_log("Przerwano kwarantannę hosta po weryfikacji check_keys")
             return 0
         apply_quarantine()
+        write_ar_log(f"Włączono kwarantannę sieciową hosta (dozwolony tylko Manager {WAZUH_MANAGER_IP}:{WAZUH_MANAGER_PORT})")
     elif command == "disable":
         lift_quarantine()
+        write_ar_log("Zdjęto kwarantannę sieciową hosta po wygaśnięciu stateful timeout")
     return 0
 
 

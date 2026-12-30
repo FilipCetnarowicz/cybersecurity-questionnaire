@@ -2,10 +2,10 @@
 
 /**
  * Moduł 01: Główne pliki konfiguracyjne 1:1 dla demonów Wazuh 5.0 oraz hardeningu Ubuntu 26.04 LTS.
- * Wszystkie sekcje i parametry są ściśle zgodne ze schematem walidacji Wazuh 5.0.0.
+ * Wszystkie ścieżki, sekcje XML/YAML i parametry wewnętrzne są ściśle zgodne ze specyfikacją Wazuh 5.0.0.
  */
 
-const { computeJvmHeapGb } = require('../validators');
+const { computeJvmHeapGb, computeCapacitySummary } = require('../validators');
 
 function xmlEscape(val) {
   return String(val ?? '')
@@ -55,25 +55,9 @@ function generateWazuhManagerConf(a) {
       <verification_mode>none</verification_mode>`;
   }
 
-  let legacyBlock = `    <legacy>
-      <enabled>no</enabled>
-    </legacy>`;
-  if (a.enable_legacy_4x_listener) {
-    legacyBlock = `    <legacy>
-      <enabled>yes</enabled>
-      <ca_delivery>${a.pki_strategy === 'local_ca' ? 'yes' : 'no'}</ca_delivery>
-      <port>${Number(a.legacy_listener_port) || 1514}</port>
-      <protocol>tcp</protocol>
-      <ipv6>no</ipv6>
-      <local_ip>${xmlEscape(agentBindIp)}</local_ip>
-      <queue_size>${xmlEscape(a.legacy_queue_size || '131072')}</queue_size>
-      <rids_closing_time>300s</rids_closing_time>
-      <connection_overtake_time>60</connection_overtake_time>
-    </legacy>`;
-  }
-
   const forceEnabled = a.auth_force_disconnected_time !== 'disabled';
   const forceDiscTime = forceEnabled ? a.auth_force_disconnected_time : '1h';
+  const useSharedPassword = !a.auth_disable_shared_password;
 
   return `<!--
   Plik docelowy (1:1): /etc/wazuh-manager/wazuh-manager.conf
@@ -103,7 +87,9 @@ function generateWazuhManagerConf(a) {
       <enroll_rate_limit>${Number(a.https_enroll_rate_limit) || 25}</enroll_rate_limit>
       <cacerts_rate_limit>${Number(a.https_cacerts_rate_limit) || 20}</cacerts_rate_limit>
     </https>
-${legacyBlock}
+    <legacy>
+      <enabled>no</enabled>
+    </legacy>
     <agents>
       <allow_higher_versions>no</allow_higher_versions>
     </agents>
@@ -115,9 +101,9 @@ ${legacyBlock}
     <ipv6>no</ipv6>
     <use_source_ip>${yn(a.auth_use_source_ip)}</use_source_ip>
     <purge>${yn(a.auth_purge_removed_agents)}</purge>
-    <use_password>yes</use_password>
+    <use_password>${yn(useSharedPassword)}</use_password>
     <remote_enrollment>yes</remote_enrollment>
-    <legacy_enrollment>${yn(a.enable_legacy_4x_listener)}</legacy_enrollment>
+    <legacy_enrollment>no</legacy_enrollment>
     <ciphers>${ciphers}</ciphers>
     <ssl_verify_host>no</ssl_verify_host>
     <ssl_manager_cert>/etc/wazuh-manager/certs/remoted.pem</ssl_manager_cert>
@@ -241,26 +227,48 @@ upload_configuration:
 `;
 }
 
-function generateLocalInternalOptions(a) {
-  return `# Plik docelowy (1:1): /etc/wazuh-manager/local_internal_options.conf
-# Opcje wewnętrzne demonów Wazuh 5.0 (nigdy nie nadpisywane podczas aktualizacji pakietu)
+function generateManagerInternalOptions(a) {
+  const cap = computeCapacitySummary(a);
+  const maxBodyMb = parseInt(String(a.https_max_body_size || '10M'), 10) || 10;
+  const maxBodyBytes = maxBodyMb * 1024 * 1024;
+  const maxDecodedBytes = Math.min(268435456, maxBodyBytes * 4);
+  // Dokumentacja Wazuh 5.0 wymaga remoted.control_keepalive_throttle < 0.5 * agents_disconnection_time
+  const keepaliveThrottle = a.agents_disconnection_time === '2m' ? 30 : 60;
+  const handshakesPerSource = Number(a.remoted_max_handshakes_per_source) || 32;
+  const moduleInventoryLimit = Number(a.agent_module_inventory_limit) || 50000;
 
-# Maskowanie poświadczeń w raportach konfiguracji agentów (1 = ujawniaj jawnie, 0 = maskuj *****)
-wazuh_modules.unmask_credentials=0
+  return `# Plik docelowy (1:1): /etc/wazuh-manager/wazuh-manager-internal-options.conf
+# Uprawnienia docelowe: root:wazuh-manager (0640)
+# Wewnętrzne parametry demonów Wazuh Manager 5.0 (zachowywane podczas aktualizacji pakietu APT)
 
-# Rozszerzony zakres PID dla Linux rootcheck (obsługa nowoczesnych jąder Ubuntu 26.04 do 4194304)
-rootcheck.max_pid=4194304
-
-# Rozmiar bufora gniazd wewnętrznych analizy i wdb
-wazuh_db.SyncMaxTimePart=10
+# Hardening anty-DoS oraz przepustowość HTTPS 1517 (wazuh-manager-remoted)
 remoted.receive_chunk=16384
+remoted.max_handshakes_per_source=${handshakesPerSource}
+remoted.max_parallel_connections=${cap.recommendedParallelConnections}
+remoted.control_keepalive_throttle=${keepaliveThrottle}
+remoted.auth_max_body_size=${maxBodyBytes}
+remoted.auth_max_decoded_body_size=${maxDecodedBytes}
+
+# Skalowanie bazy rejestracji agentów (wazuh-manager-authd) dla floty ${cap.totalAgents} hostów
+authd.max_agents=${cap.recommendedMaxAgents}
+
+# Równoległość silnika normalizacji WCS (0 = automatycznie 1 wątek na rdzeń vCPU)
+analysisd.orchestrator_threads=0
+analysisd.indexer_queue_max_bytes=64MB
+
+# Centralne limity synchronizacji tabel inwentaryzacji rozsyłane do agentów Wazuh 5.0
+fim.file_limit=${moduleInventoryLimit}
+fim.registry_key_limit=${moduleInventoryLimit}
+fim.registry_value_limit=${moduleInventoryLimit}
+syscollector.packages_limit=${moduleInventoryLimit}
+sca.checks_limit=${moduleInventoryLimit}
 `;
 }
 
 function generateOpenSearchYml(a) {
   const networkHost = a.expose_indexer_api_externally ? a.host_mgmt_ip : '127.0.0.1';
   const proxyComment = a.outbound_proxy_url
-    ? `# Wychodzące proxy dla modułu Content Manager (CTI/CVE) skonfigurowane w override systemd wazuh-indexer: ${a.outbound_proxy_url}`
+    ? `# Wychodzące proxy dla modułu Content Manager (CTI/CVE): /etc/wazuh-indexer/jvm.options.d/proxy.options (${a.outbound_proxy_url})`
     : '# Bezpośredni dostęp wychodzący HTTPS dla synchronizacji Wazuh CTI';
 
   const snapshotLine = a.enable_local_index_snapshots
@@ -280,14 +288,14 @@ plugins.security.audit.ignore_users:
     : '# Logowanie audytowe OpenSearch Security wyłączone';
 
   return `# Plik docelowy (1:1): /etc/wazuh-indexer/opensearch.yml
-# Silnik: Wazuh Indexer 5.0 (OpenSearch 3.6+) na Ubuntu 26.04 LTS
+# Silnik: Wazuh Indexer 5.0 (OpenSearch 3.x) na Ubuntu 26.04 LTS
 ${proxyComment}
 
 network.host: "${networkHost}"
-node.name: "indexer-01"
+node.name: "node-1"
 cluster.name: "${a.indexer_cluster_name || 'wazuh-pentest-indexer'}"
 cluster.initial_cluster_manager_nodes:
-  - "indexer-01"
+  - "node-1"
 
 bootstrap.memory_lock: ${Boolean(a.indexer_memory_lock)}
 path.data: /var/lib/wazuh-indexer
@@ -308,12 +316,14 @@ plugins.security.ssl.transport.pemkey_filepath: /etc/wazuh-indexer/certs/indexer
 plugins.security.ssl.transport.pemtrustedcas_filepath: /etc/wazuh-indexer/certs/root-ca.pem
 plugins.security.ssl.transport.enforce_hostname_verification: false
 
+# Kolejność pól RFC2253 wymagana przez wtyczkę OpenSearch Security w Wazuh 5.0
+# (04-configure-indexer.sh dodatkowo weryfikuje i synchronizuje DN z faktycznym certyfikatem X.509)
 plugins.security.authcz.admin_dn:
-  - "CN=admin,OU=Wazuh,O=Wazuh,L=California,C=US"
+  - "C=US,L=California,O=Wazuh,OU=Wazuh,CN=admin"
 plugins.security.nodes_dn:
-  - "CN=indexer-01,OU=Wazuh,O=Wazuh,L=California,C=US"
-  - "CN=indexer,OU=Wazuh,O=Wazuh,L=California,C=US"
-  - "CN=node-1,OU=Wazuh,O=Wazuh,L=California,C=US"
+  - "C=US,L=California,O=Wazuh,OU=Wazuh,CN=node-1"
+  - "C=US,L=California,O=Wazuh,OU=Wazuh,CN=indexer"
+  - "C=US,L=California,O=Wazuh,OU=Wazuh,CN=${a.host_fqdn}"
 
 plugins.security.allow_default_init_securityindex: true
 plugins.security.restapi.roles_enabled:
@@ -357,7 +367,30 @@ function generateJvmOptions(a) {
 `;
 }
 
-function generateOpenSearchSecurityFiles(a) {
+function generateIndexerProxyJvmOptions(a) {
+  const raw = String(a.outbound_proxy_url || '').trim();
+  if (!raw) return null;
+  let proxyHost = 'proxy.lab.internal';
+  let proxyPort = '3128';
+  try {
+    const u = new URL(raw);
+    proxyHost = u.hostname;
+    proxyPort = u.port || (u.protocol === 'https:' ? '443' : '80');
+  } catch (_) {
+    // Walidator blokuje niepoprawne URL-e przed generacją
+  }
+
+  return `## Plik docelowy (1:1): /etc/wazuh-indexer/jvm.options.d/proxy.options
+## Konfiguracja proxy JVM wymagana w Wazuh 5.0 do synchronizacji katalogu Wazuh CTI / CVE
+-Dhttp.proxyHost=${proxyHost}
+-Dhttp.proxyPort=${proxyPort}
+-Dhttps.proxyHost=${proxyHost}
+-Dhttps.proxyPort=${proxyPort}
+-Dhttp.nonProxyHosts=localhost|127.0.0.1|${a.host_mgmt_ip}|${a.host_fqdn}
+`;
+}
+
+function generateIndexerSecurityConfigYml(a) {
   let externalAuthc = '';
   let externalAuthz = '';
 
@@ -455,8 +488,10 @@ ${hostsYaml}
           type: noop`;
   }
 
-  const configYml = `# Plik docelowy: /etc/wazuh-indexer/opensearch-security/config.yml
-# Aplikowany za pomocą securityadmin.sh po uzupełnieniu sekretów zgodnie z docs/SECRETS.md
+  return `# Plik docelowy (1:1): /etc/wazuh-indexer/wazuh-indexer-security/config.yml
+# Aplikowany selektywnie (-t config) przez /usr/share/wazuh-indexer/bin/indexer-security-init.sh
+# UWAGA: Role i mapowania ról wgrywane są bezinwazyjnie przez REST API (api/indexer/security-roles*.json),
+# dzięki czemu wbudowane konta systemowe (admin, kibanaserver, wazuh-manager) nigdy nie są nadpisywane.
 ---
 _meta:
   type: "config"
@@ -466,9 +501,17 @@ config:
   dynamic:
     http:
       anonymous_auth_enabled: false
+    auth_failure_listeners:
+      ip_rate_limiting:
+        type: ip
+        allowed_tries: 10
+        time_window_seconds: 900
+        block_expiry_seconds: 600
+        max_blocked_clients: 100000
+        max_tracked_clients: 100000
     authc:
       basic_internal_auth_domain:
-        description: "Wbudowana baza użytkowników OpenSearch Security"
+        description: "Wbudowana baza użytkowników Wazuh Indexer Security"
         http_enabled: true
         transport_enabled: true
         order: 0
@@ -479,94 +522,6 @@ config:
           type: intern${externalAuthc}
     authz:${externalAuthz || '\n      {}'}
 `;
-
-  const rolesYml = `# Plik docelowy: /etc/wazuh-indexer/opensearch-security/roles.yml
----
-_meta:
-  type: "roles"
-  config_version: 2
-
-soc_tier2_analyst:
-  reserved: false
-  cluster_permissions:
-    - "cluster_composite_ops_ro"
-    - "cluster:admin/opendistro/alerting/alerts/get"
-    - "cluster:admin/opendistro/alerting/alerts/ack"
-  index_permissions:
-    - index_patterns:
-        - "wazuh-findings-v5-*"
-        - ".ds-wazuh-findings-v5-*"
-        - "wazuh-events-v5-*"
-        - ".ds-wazuh-events-v5-*"
-        - "wazuh-states-*"
-      allowed_actions:
-        - "read"
-        - "search"
-        - "get"
-
-pentest_purple_auditor:
-  reserved: false
-  cluster_permissions:
-    - "cluster_composite_ops_ro"
-  index_permissions:
-    - index_patterns:
-        - "wazuh-findings-v5-*"
-        - ".ds-wazuh-findings-v5-*"
-        - "wazuh-states-vulnerabilities*"
-        - "wazuh-states-sca*"
-      allowed_actions:
-        - "read"
-        - "search"
-`;
-
-  const adminBackend = a.auth_identity_provider !== 'internal_only' && a.sso_admin_backend_role
-    ? `\n    - "${a.sso_admin_backend_role}"`
-    : '';
-  const analystBackend = a.auth_identity_provider !== 'internal_only' && a.sso_analyst_backend_role
-    ? `\n    - "${a.sso_analyst_backend_role}"`
-    : '';
-
-  const rolesMappingYml = `# Plik docelowy: /etc/wazuh-indexer/opensearch-security/roles_mapping.yml
----
-_meta:
-  type: "rolesmapping"
-  config_version: 2
-
-all_access:
-  reserved: false
-  backend_roles:
-    - "admin"${adminBackend}
-
-soc_tier2_analyst:
-  reserved: false
-  backend_roles:
-    - "soc_analyst"${analystBackend}
-
-pentest_purple_auditor:
-  reserved: false
-  users:
-    - "${a.create_pentest_auditor_role ? 'pentest_auditor' : ''}"
-  backend_roles:
-    - "pentest_auditor"
-`;
-
-  const internalUsersYml = `# Plik docelowy: /etc/wazuh-indexer/opensearch-security/internal_users.yml
-# UWAGA BEZPIECZEŃSTWA: Żadne jawne hasła ani prawdziwe hashe nie są przechowywane w repozytorium Git.
-# Skrypt hash.sh w procedurze docs/SECRETS.md generuje docelowe hashe bcrypt bezpośrednio na hoście Ubuntu.
----
-_meta:
-  type: "internalusers"
-  config_version: 2
-
-pentest_auditor:
-  hash: "__REPLACE_WITH_BCRYPT_HASH_VIA_SECRETS_MD__"
-  reserved: false
-  backend_roles:
-    - "pentest_auditor"
-  description: "Konto tylko-do-odczytu dla zespołu Purple Team / porównania wyników pentestu"
-`;
-
-  return { configYml, rolesYml, rolesMappingYml, internalUsersYml };
 }
 
 function generateDashboardYml(a) {
@@ -609,20 +564,143 @@ opensearch_security.multitenancy.enabled: false
 opensearch_security.readonly_mode.roles: ["kibana_read_only"]
 opensearch_security.cookie.secure: true
 opensearch_security.cookie.isSameSite: "Strict"
-opensearch_security.session.ttl: ${sessionMs * 4}
+opensearch_security.session.ttl: ${sessionMs}
 opensearch_security.session.keepalive: true
 ${ssoBlock}
 ${a.dashboard_disable_telemetry_banners ? 'telemetry.enabled: false\ntelemetry.optIn: false' : ''}
 
-# Natywne połączenie Wazuh 5.0 Dashboard -> Wazuh Manager API (zastępuje dawny wazuh.yml)
+# Natywne połączenie Wazuh 5.0 Dashboard -> Wazuh Manager API (run_as: true egzekwuje RBAC zalogowanego użytkownika)
 wazuh_core.hosts:
   default:
     url: https://localhost
     port: 55000
     username: wazuh-internal-client
-    run_as: ${a.auth_identity_provider !== 'internal_only'}
+    run_as: true
     ca: '/etc/wazuh-dashboard/certs/manager-ca.pem'
 `;
+}
+
+function buildLocalAgentCloudModulesXml(a) {
+  const selected = Array.isArray(a.cloud_integrations_selected) ? a.cloud_integrations_selected : [];
+  if (selected.length === 0) return '';
+  const tenant = xmlEscape(a.cloud_tenant_or_org_id || 'corp-lab-tenant');
+  const blocks = [];
+
+  if (selected.includes('office365')) {
+    blocks.push(`
+  <office365>
+    <enabled>yes</enabled>
+    <interval>5m</interval>
+    <curl_max_size>10M</curl_max_size>
+    <only_future_events>yes</only_future_events>
+    <subscriptions>
+      <subscription>Audit.AzureActiveDirectory</subscription>
+      <subscription>Audit.Exchange</subscription>
+      <subscription>Audit.SharePoint</subscription>
+      <subscription>Audit.General</subscription>
+      <subscription>DLP.All</subscription>
+    </subscriptions>
+    <api_auth>
+      <tenant_id>${tenant}</tenant_id>
+      <client_id>__O365_CLIENT_ID_MANAGED_ON_HOST__</client_id>
+      <client_secret_path>/var/ossec/etc/secrets/o365_client_secret</client_secret_path>
+      <api_type>commercial</api_type>
+    </api_auth>
+  </office365>`);
+  }
+
+  if (selected.includes('ms_graph')) {
+    blocks.push(`
+  <ms-graph>
+    <enabled>yes</enabled>
+    <only_future_events>yes</only_future_events>
+    <curl_max_size>10M</curl_max_size>
+    <run_on_start>yes</run_on_start>
+    <interval>5m</interval>
+    <version>v1.0</version>
+    <api_auth>
+      <tenant_id>${tenant}</tenant_id>
+      <client_id>__MSGRAPH_CLIENT_ID_MANAGED_ON_HOST__</client_id>
+      <secret_value>__MSGRAPH_SECRET_MANAGED_ON_HOST__</secret_value>
+      <api_type>global</api_type>
+    </api_auth>
+    <resource>
+      <name>security</name>
+      <relationship>alerts_v2</relationship>
+      <relationship>incidents</relationship>
+    </resource>
+    <resource>
+      <name>auditLogs</name>
+      <relationship>signIns</relationship>
+      <relationship>directoryAudits</relationship>
+    </resource>
+  </ms-graph>`);
+  }
+
+  if (selected.includes('aws_s3')) {
+    blocks.push(`
+  <wodle name="aws-s3">
+    <disabled>no</disabled>
+    <interval>10m</interval>
+    <run_on_start>yes</run_on_start>
+    <skip_on_error>yes</skip_on_error>
+    <bucket type="cloudtrail">
+      <name>${tenant}-cloudtrail-logs</name>
+      <aws_profile>wazuh-readonly</aws_profile>
+    </bucket>
+  </wodle>`);
+  }
+
+  if (selected.includes('azure_logs')) {
+    blocks.push(`
+  <wodle name="azure-logs">
+    <disabled>no</disabled>
+    <interval>10m</interval>
+    <run_on_start>yes</run_on_start>
+    <log_analytics>
+      <auth_path>/var/ossec/etc/secrets/azure_log_analytics_auth.txt</auth_path>
+      <tenantdomain>${tenant}</tenantdomain>
+      <request>
+        <tag>azure-activity</tag>
+        <query>AzureActivity | where TimeGenerated >= ago(15m)</query>
+        <workspace>__AZURE_LA_WORKSPACE_ID_MANAGED_ON_HOST__</workspace>
+        <time_offset>15m</time_offset>
+      </request>
+    </log_analytics>
+  </wodle>`);
+  }
+
+  if (selected.includes('gcp_pubsub')) {
+    blocks.push(`
+  <gcp-pubsub>
+    <pull_on_start>yes</pull_on_start>
+    <interval>5m</interval>
+    <project_id>${tenant}</project_id>
+    <subscription_name>wazuh-audit-logs-sub</subscription_name>
+    <credentials_file>/var/ossec/etc/secrets/gcp_pubsub_credentials.json</credentials_file>
+    <max_messages>100</max_messages>
+  </gcp-pubsub>`);
+  }
+
+  if (selected.includes('github_audit')) {
+    blocks.push(`
+  <github>
+    <enabled>yes</enabled>
+    <interval>10m</interval>
+    <time_delay>1m</time_delay>
+    <curl_max_size>10M</curl_max_size>
+    <only_future_events>yes</only_future_events>
+    <api_auth>
+      <org_name>${tenant}</org_name>
+      <api_token>__GITHUB_AUDIT_TOKEN_MANAGED_ON_HOST__</api_token>
+    </api_auth>
+    <api_parameters>
+      <event_type>all</event_type>
+    </api_parameters>
+  </github>`);
+  }
+
+  return blocks.join('\n');
 }
 
 function generateSystemFiles(a) {
@@ -668,6 +746,7 @@ fs.suid_dumpable = 0` : '# Dodatkowy hardening sysctl wyłączony w kwestionariu
   const agentCidrs = parseCidrs(a.allowed_agents_cidrs);
   const apiCidrs = parseCidrs(a.allowed_manager_api_cidrs);
   const syslogCidrs = parseCidrs(a.allowed_syslog_cidrs);
+  const indexerAllowedCidrs = [...new Set([...dashCidrs, ...(a.expose_manager_api_externally ? apiCidrs : [])])];
   const agentBindIp = a.separate_agent_interface ? a.agent_listener_ip : a.host_mgmt_ip;
 
   let firewallScript = `#!/usr/bin/env bash
@@ -690,14 +769,15 @@ set -euo pipefail
     }
     for (const cidr of agentCidrs) {
       lines.push(`ufw allow from "${cidr}" to "${agentBindIp}" port ${Number(a.agent_https_port) || 1517} proto tcp comment "Wazuh 5.0 Agents HTTPS"`);
-      if (a.enable_legacy_4x_listener) {
-        lines.push(`ufw allow from "${cidr}" to "${agentBindIp}" port ${Number(a.legacy_listener_port) || 1514} proto tcp comment "Legacy 4.x Agents"`);
-        lines.push(`ufw allow from "${cidr}" to "${agentBindIp}" port 1515 proto tcp comment "Legacy 4.x Enrollment"`);
-      }
     }
     if (a.expose_manager_api_externally) {
       for (const cidr of apiCidrs) {
         lines.push(`ufw allow from "${cidr}" to "${a.host_mgmt_ip}" port 55000 proto tcp comment "Wazuh Manager API"`);
+      }
+    }
+    if (a.expose_indexer_api_externally) {
+      for (const cidr of indexerAllowedCidrs) {
+        lines.push(`ufw allow from "${cidr}" to "${a.host_mgmt_ip}" port 9200 proto tcp comment "Wazuh Indexer REST API"`);
       }
     }
     if (a.enable_remote_syslog_collector) {
@@ -715,6 +795,21 @@ set -euo pipefail
   } else if (a.host_firewall_engine === 'nftables') {
     const dashSet = dashCidrs.join(', ') || '127.0.0.1/32';
     const agentSet = agentCidrs.join(', ') || '127.0.0.1/32';
+    const syslogPort = a.remote_syslog_protocol_port === 'tls_6514' ? 6514 : 514;
+    const extraNftRules = [];
+    if (a.expose_manager_api_externally && apiCidrs.length) {
+      extraNftRules.push(`    ip saddr { ${apiCidrs.join(', ')} } tcp dport 55000 accept`);
+    }
+    if (a.expose_indexer_api_externally && indexerAllowedCidrs.length) {
+      extraNftRules.push(`    ip saddr { ${indexerAllowedCidrs.join(', ')} } tcp dport 9200 accept`);
+    }
+    if (a.enable_remote_syslog_collector && syslogCidrs.length) {
+      extraNftRules.push(`    ip saddr { ${syslogCidrs.join(', ')} } tcp dport ${syslogPort} accept`);
+      if (a.remote_syslog_protocol_port === 'tcp_udp_514') {
+        extraNftRules.push(`    ip saddr { ${syslogCidrs.join(', ')} } udp dport 514 accept`);
+      }
+    }
+
     firewallScript += `cat > /etc/nftables.conf <<'EOF'
 #!/usr/sbin/nft -f
 flush ruleset
@@ -731,8 +826,7 @@ table inet wazuh_filter {
     ip protocol icmp icmp type echo-request limit rate 5/second accept
     ip saddr @admin_nets tcp dport { ${Number(a.ssh_port_ubuntu) || 22}, ${Number(a.dashboard_port) || 443} } accept
     ip saddr @agent_nets tcp dport ${Number(a.agent_https_port) || 1517} accept
-${a.expose_manager_api_externally && apiCidrs.length ? `    ip saddr { ${apiCidrs.join(', ')} } tcp dport 55000 accept` : ''}
-${a.enable_remote_syslog_collector && syslogCidrs.length ? `    ip saddr { ${syslogCidrs.join(', ')} } tcp dport ${a.remote_syslog_protocol_port === 'tls_6514' ? 6514 : 514} accept` : ''}
+${extraNftRules.join('\n')}
   }
   chain forward { type filter hook forward priority 0; policy drop; }
   chain output { type filter hook output priority 0; policy accept; }
@@ -745,15 +839,35 @@ nft -f /etc/nftables.conf
     firewallScript += 'echo "[INFO] Konfiguracja lokalnego firewalla pominięta zgodnie z wyborem w kwestionariuszu."\n';
   }
 
-  // Konfiguracja lokalnego agenta na samym serwerze Wazuh (zastępuje dawny agent 000)
+  // Konfiguracja lokalnego pakietu wazuh-agent monitorującego sam serwer Wazuh 5.0
   const localAgentEndpoint = a.agent_https_prefix && a.agent_https_prefix !== '/wazuh-manager/'
     ? `${agentBindIp}:${Number(a.agent_https_port) || 1517}${a.agent_https_prefix}`
     : `${agentBindIp}:${Number(a.agent_https_port) || 1517}`;
 
+  const allowlistEntries = parseCidrs(a.active_response_whitelist_ips || '127.0.0.1')
+    .map((ip) => `    <allowlist>${xmlEscape(ip)}</allowlist>`)
+    .join('\n');
+
+  const localCmdBlock = a.linux_command_monitoring
+    ? `
+  <wodle name="command">
+    <disabled>no</disabled>
+    <tag>listening-ports-linux</tag>
+    <command>ss -tulpn</command>
+    <interval>10m</interval>
+    <ignore_output>no</ignore_output>
+    <run_on_start>yes</run_on_start>
+    <timeout>30</timeout>
+  </wodle>`
+    : '';
+
+  const cloudModulesXml = buildLocalAgentCloudModulesXml(a);
+
   const localAgentConf = `<!--
   Plik docelowy (1:1): /var/ossec/etc/ossec.conf (lokalny pakiet wazuh-agent na hoście Ubuntu 26.04)
-  W Wazuh 5.0 serwer nie posiada już wbudowanego agenta 000 — ten agent monitoruje sam serwer SIEM
-  i odbiera grupę centralną "wazuh-self".
+  Uprawnienia docelowe: root:wazuh (0640)
+  Monitoruje integralność samego serwera SIEM Wazuh 5.0, odbiera grupę centralną "wazuh-self"
+  oraz opcjonalnie realizuje lokalne kolektory Syslog i chmury/SaaS.
 -->
 <ossec_config>
   <agent>
@@ -781,33 +895,69 @@ nft -f /etc/nftables.conf
     </enrollment>
   </agent>
 
+  <active-response>
+    <disabled>${yn(!a.active_response_enabled)}</disabled>
+    <ca_store>/var/ossec/etc/wpk_root.pem</ca_store>
+    <ca_verification>yes</ca_verification>
+${allowlistEntries}
+  </active-response>${localCmdBlock}${cloudModulesXml}
+
   <logging>
     <log_format>plain</log_format>
   </logging>
 </ossec_config>
 `;
 
-  const syslogPort = a.remote_syslog_protocol_port === 'tls_6514' ? 6514 : 514;
+  const localAgentInternalOptions = `# Plik docelowy (1:1): /var/ossec/etc/local_internal_options.conf
+# Opcje wewnętrzne lokalnego pakietu wazuh-agent na serwerze Ubuntu 26.04 LTS
+wazuh_modules.unmask_credentials=0
+rootcheck.max_pid=4194304
+`;
+
+  const isSyslogTls = a.remote_syslog_protocol_port === 'tls_6514';
+  const syslogPort = isSyslogTls ? 6514 : 514;
+  const rsyslogTlsGlobal = isSyslogTls
+    ? `global(
+  DefaultNetstreamDriver="gtls"
+  DefaultNetstreamDriverCAFile="/etc/wazuh-manager/certs/root-ca.pem"
+  DefaultNetstreamDriverCertFile="/etc/wazuh-manager/certs/remoted.pem"
+  DefaultNetstreamDriverKeyFile="/etc/wazuh-manager/certs/remoted-key.pem"
+)
+
+module(
+  load="imtcp"
+  MaxSessions="500"
+  StreamDriver.Name="gtls"
+  StreamDriver.Mode="1"
+  StreamDriver.AuthMode="anon"
+)`
+    : 'module(load="imtcp" MaxSessions="500")';
+
   const rsyslogConf = `# Plik docelowy: /etc/rsyslog.d/40-wazuh-remote-collector.conf
-# Izolowany odbiornik Syslog dla urządzeń sieciowych/firewalli przekazywany do lokalnego wazuh-agent
+# Izolowany odbiornik Syslog (${isSyslogTls ? 'TLS 6514/TCP' : a.remote_syslog_protocol_port}) dla urządzeń sieciowych przekazywany do lokalnego wazuh-agent
 
-$CreateDirs on
-$DirCreateMode 0750
-$FileCreateMode 0640
-$FileGroup wazuh
-
-module(load="imtcp" MaxSessions="500")
+${rsyslogTlsGlobal}
 ${a.remote_syslog_protocol_port === 'tcp_udp_514' ? 'module(load="imudp")' : ''}
 
 template(name="WazuhNetworkArchive" type="string" string="/var/log/wazuh-remote-syslog/%FROMHOST-IP%.log")
 
 ruleset(name="wazuh_remote_in") {
-  action(type="omfile" dynaFile="WazuhNetworkArchive" dirCreateMode="0750" fileCreateMode="0640")
+  action(
+    type="omfile"
+    dynaFile="WazuhNetworkArchive"
+    createDirs="on"
+    dirOwner="root"
+    dirGroup="wazuh"
+    dirCreateMode="0750"
+    fileOwner="root"
+    fileGroup="wazuh"
+    fileCreateMode="0640"
+  )
   stop
 }
 
 input(type="imtcp" port="${syslogPort}" ruleset="wazuh_remote_in")
-${a.remote_syslog_protocol_port === 'tcp_udp_514' ? `input(type="imudp" port="514" ruleset="wazuh_remote_in")` : ''}
+${a.remote_syslog_protocol_port === 'tcp_udp_514' ? 'input(type="imudp" port="514" ruleset="wazuh_remote_in")' : ''}
 `;
 
   const backupCron = `# Plik docelowy: /etc/cron.d/wazuh5-config-backup
@@ -822,6 +972,7 @@ PATH=/usr/local/sbin:/usr/local/bin:/sbin:/bin:/usr/sbin:/usr/bin
     sysctlConf,
     firewallScript,
     localAgentConf,
+    localAgentInternalOptions,
     rsyslogConf,
     backupCron
   };
@@ -831,16 +982,16 @@ function buildCoreConfigFiles(answers) {
   const files = {};
   files['manager/wazuh-manager.conf'] = generateWazuhManagerConf(answers);
   files['manager/api.yaml'] = generateManagerApiYaml(answers);
-  files['manager/local_internal_options.conf'] = generateLocalInternalOptions(answers);
+  files['manager/wazuh-manager-internal-options.conf'] = generateManagerInternalOptions(answers);
   files['indexer/opensearch.yml'] = generateOpenSearchYml(answers);
   files['indexer/jvm.options'] = generateJvmOptions(answers);
 
-  const sec = generateOpenSearchSecurityFiles(answers);
-  files['indexer/opensearch-security/config.yml'] = sec.configYml;
-  files['indexer/opensearch-security/roles.yml'] = sec.rolesYml;
-  files['indexer/opensearch-security/roles_mapping.yml'] = sec.rolesMappingYml;
-  files['indexer/opensearch-security/internal_users.yml'] = sec.internalUsersYml;
+  const proxyJvm = generateIndexerProxyJvmOptions(answers);
+  if (proxyJvm) {
+    files['indexer/jvm.options.d/proxy.options'] = proxyJvm;
+  }
 
+  files['indexer/wazuh-indexer-security/config.yml'] = generateIndexerSecurityConfigYml(answers);
   files['dashboard/opensearch_dashboards.yml'] = generateDashboardYml(answers);
 
   const sys = generateSystemFiles(answers);
@@ -848,6 +999,7 @@ function buildCoreConfigFiles(answers) {
   files['system/firewall-rules.sh'] = sys.firewallScript;
   if (answers.install_self_monitoring_agent) {
     files['system/local-agent-ossec.conf'] = sys.localAgentConf;
+    files['system/local-agent-internal-options.conf'] = sys.localAgentInternalOptions;
   }
   if (answers.enable_remote_syslog_collector) {
     files['system/rsyslog-wazuh-remote.conf'] = sys.rsyslogConf;

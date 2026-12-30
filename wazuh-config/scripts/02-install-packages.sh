@@ -16,7 +16,7 @@ if [[ "${DRY_RUN}" == "1" ]]; then
 fi
 
 # Jeśli pakiety nie są jeszcze zainstalowane, wymagamy pliku credentials.env przygotowanego wg docs/SECRETS.md
-if ! dpkg -s wazuh-indexer >/dev/null 2>&1; then
+if ! dpkg -s wazuh-indexer >/dev/null 2>&1 || ! dpkg -s wazuh-manager >/dev/null 2>&1 || ! dpkg -s wazuh-dashboard >/dev/null 2>&1; then
   if [[ ! -f "${SECRETS_ENV}" ]]; then
     log_error "Brak pliku ${SECRETS_ENV}! Przed pierwszą instalacją wygeneruj 5 haseł wg instrukcji docs/SECRETS.md."
     exit 1
@@ -44,25 +44,26 @@ if ! dpkg -s wazuh-indexer >/dev/null 2>&1; then
 fi
 chown wazuh-indexer:wazuh-indexer /var/backups/wazuh-snapshots
 
-# 2. Przygotowanie local.env (wraz z SAN certyfikatu) i instalacja wazuh-manager
+# 2. Przygotowanie local.env (poświadczenia + SAN certyfikatów) i instalacja wazuh-manager
 if ! dpkg -s wazuh-manager >/dev/null 2>&1; then
   install -d -m 0750 /etc/wazuh-manager
   install -m 0600 /dev/null /etc/wazuh-manager/local.env
-  grep -E '^(WAZUH_MANAGER_API_PASSWORD|WAZUH_MANAGER_WUI_PASSWORD)=' "${SECRETS_ENV}" > /etc/wazuh-manager/local.env
+  grep -E '^(WAZUH_INDEXER_MANAGER_PASSWORD|WAZUH_MANAGER_API_PASSWORD|WAZUH_MANAGER_WUI_PASSWORD)=' "${SECRETS_ENV}" > /etc/wazuh-manager/local.env
   echo "WAZUH_MANAGER_REMOTED_CERT_SANS=DNS:wazuh-bench.lab.internal,IP:10.20.30.10" >> /etc/wazuh-manager/local.env
   echo "WAZUH_MANAGER_APID_CERT_SANS=DNS:wazuh-bench.lab.internal,IP:10.20.30.10" >> /etc/wazuh-manager/local.env
   DEBIAN_FRONTEND=noninteractive apt-get install -y wazuh-manager
 fi
 
-# 3. Instalacja wazuh-dashboard (na hoście All-in-One pobiera poświadczenia z export/ pozostałych komponentów)
+# 3. Przygotowanie local.env (poświadczenia + SAN certyfikatu) i instalacja wazuh-dashboard
 if ! dpkg -s wazuh-dashboard >/dev/null 2>&1; then
   install -d -m 0750 /etc/wazuh-dashboard
   install -m 0600 /dev/null /etc/wazuh-dashboard/local.env
-  echo "WAZUH_DASHBOARD_CERT_SANS=DNS:wazuh-bench.lab.internal,IP:10.20.30.10" > /etc/wazuh-dashboard/local.env
+  grep -E '^(WAZUH_INDEXER_KIBANASERVER_PASSWORD|WAZUH_MANAGER_WUI_PASSWORD)=' "${SECRETS_ENV}" > /etc/wazuh-dashboard/local.env
+  echo "WAZUH_DASHBOARD_CERT_SANS=DNS:wazuh-bench.lab.internal,IP:10.20.30.10" >> /etc/wazuh-dashboard/local.env
   DEBIAN_FRONTEND=noninteractive apt-get install -y wazuh-dashboard
 fi
 
-# 4. Opcjonalny lokalny wazuh-agent do samo-monitoringu serwera SIEM (w 5.0 brak agent 000)
+# 4. Opcjonalny lokalny wazuh-agent do samo-monitoringu hosta serwera SIEM Wazuh 5.0
 if ! dpkg -s wazuh-agent >/dev/null 2>&1; then
   DEBIAN_FRONTEND=noninteractive apt-get install -y wazuh-agent
 fi

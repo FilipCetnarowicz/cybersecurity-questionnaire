@@ -1,12 +1,12 @@
 'use strict';
 
 /**
- * Moduł 04: Ładunki REST API (JSON) dla ustawień, których w Wazuh 5.0 nie przechowuje się
- * w statycznych plikach demonów:
+ * Moduł 04: Ładunki REST API (JSON) dla ustawień zarządzanych dynamicznie w Wazuh 5.0:
  *  - Wazuh Manager API (:55000): /security/config, grupy agentów, role i polityki RBAC
- *  - Wazuh Indexer / OpenSearch 3 API (:9200): ustawienia Content Managera, polityki ISM,
- *    repozytorium snapshotów, integracje/detektory Security Analytics, monitory korelacyjne
- *    per-bucket Alerting, monitory Active Response oraz kanały OpenSearch Notifications.
+ *  - Wazuh Indexer / OpenSearch 3 API (:9200): bezinwazyjne role i mapowania OpenSearch Security,
+ *    ustawienia Content Managera i limitów zasobów, polityki ISM, repozytorium snapshotów,
+ *    integracje/detektory Security Analytics, monitory korelacyjne per-bucket Alerting,
+ *    kanały i monitory Active Response (doc_level_monitor) oraz kanały OpenSearch Notifications.
  */
 
 const { computeCapacitySummary } = require('../validators');
@@ -38,11 +38,13 @@ function buildManagerApiPayloads(a) {
     }))
   });
 
-  // 3. Role i polityki RBAC w Wazuh Manager API
+  // 3. Role i polityki RBAC w Wazuh Manager API (wraz z mapowaniem run_as dla grup SSO/AD)
   const roles = [
     {
       name: 'soc_tier2_analyst_api',
-      description: 'Rola analityka SOC — odczyt stanu agentów, grup, MITRE i klastra bez zmian konfiguracji'
+      description: 'Rola analityka SOC — odczyt stanu agentów, grup, MITRE i klastra bez zmian konfiguracji',
+      policy_name: 'soc_tier2_readonly_policy',
+      backend_role: a.auth_identity_provider !== 'internal_only' ? (a.sso_analyst_backend_role || 'soc_analyst') : 'soc_analyst'
     }
   ];
   const policies = [
@@ -69,7 +71,9 @@ function buildManagerApiPayloads(a) {
   if (a.create_pentest_auditor_role) {
     roles.push({
       name: 'pentest_purple_auditor_api',
-      description: 'Rola audytora Purple Team do porównania wyników detekcji podczas pentestu (ściśle Read-Only)'
+      description: 'Rola audytora Purple Team do porównania wyników detekcji podczas pentestu (ściśle Read-Only)',
+      policy_name: 'pentest_auditor_readonly_policy',
+      backend_role: 'pentest_auditor'
     });
     policies.push({
       name: 'pentest_auditor_readonly_policy',
@@ -88,10 +92,41 @@ function buildManagerApiPayloads(a) {
     });
   }
 
-  files['api/manager/rbac-roles.json'] = prettyJson({ roles });
+  files['api/manager/rbac-roles.json'] = prettyJson({
+    sso_admin_backend_role: a.auth_identity_provider !== 'internal_only' ? (a.sso_admin_backend_role || null) : null,
+    roles
+  });
   files['api/manager/rbac-policies.json'] = prettyJson({ policies });
 
   return files;
+}
+
+function buildNotificationActions(a, monitorSeverity) {
+  if (!a.enable_alert_notifications) return [];
+  const minSev = Number(a.notification_min_severity) || 2;
+  const sevNum = Number(monitorSeverity) || 2;
+  if (sevNum > minSev) return [];
+
+  return [
+    {
+      name: 'Powiadom kanał alarmowy SOC / SOAR',
+      destination_id: `soc-alert-channel-${a.deployment_env_name}`,
+      subject_template: {
+        source: `[Wazuh 5.0 ${a.deployment_env_name}] {{ctx.monitor.name}}`,
+        lang: 'mustache'
+      },
+      message_template: {
+        source:
+          'Monitor: {{ctx.monitor.name}}\nWyzwalacz: {{ctx.trigger.name}} (Severity {{ctx.trigger.severity}})\nOkno: {{ctx.periodStart}} -> {{ctx.periodEnd}}\nLiczba wygenerowanych alertów: {{ctx.alerts.size}}',
+        lang: 'mustache'
+      },
+      throttle_enabled: true,
+      throttle: {
+        value: 10,
+        unit: 'MINUTES'
+      }
+    }
+  ];
 }
 
 function buildIndexerApiPayloads(a) {
@@ -99,14 +134,93 @@ function buildIndexerApiPayloads(a) {
   const detectorMins = parseMinutesInt(a.security_analytics_detector_interval, 1);
   const ctiMins = parseMinutesInt(a.cti_sync_interval_minutes, 60);
 
-  // 1. Dynamiczne ustawienia klastra Wazuh Indexer (PUT /_cluster/settings)
+  // 0. Bezinwazyjne role i mapowania ról OpenSearch Security (PUT /_plugins/_security/api/roles/...)
+  //    Gwarantuje zachowanie wszystkich wbudowanych kont systemowych (admin, kibanaserver, wazuh-manager).
+  const securityRoles = {
+    soc_tier2_analyst: {
+      cluster_permissions: [
+        'cluster_composite_ops_ro',
+        'cluster:admin/opendistro/alerting/alerts/get',
+        'cluster:admin/opendistro/alerting/alerts/ack'
+      ],
+      index_permissions: [
+        {
+          index_patterns: [
+            'wazuh-findings-v5-*',
+            '.ds-wazuh-findings-v5-*',
+            'wazuh-events-v5-*',
+            '.ds-wazuh-events-v5-*',
+            'wazuh-states-*'
+          ],
+          allowed_actions: ['read', 'search', 'get']
+        }
+      ]
+    }
+  };
+
+  const analystBackendRoles = ['soc_analyst'];
+  if (a.auth_identity_provider !== 'internal_only' && a.sso_analyst_backend_role) {
+    analystBackendRoles.push(a.sso_analyst_backend_role);
+  }
+
+  const securityRolesMapping = {
+    custom_mappings: {
+      soc_tier2_analyst: {
+        backend_roles: [...new Set(analystBackendRoles)],
+        hosts: [],
+        users: []
+      }
+    },
+    append_all_access_backend_role:
+      a.auth_identity_provider !== 'internal_only' && a.sso_admin_backend_role
+        ? a.sso_admin_backend_role
+        : null
+  };
+
+  if (a.create_pentest_auditor_role) {
+    securityRoles.pentest_purple_auditor = {
+      cluster_permissions: ['cluster_composite_ops_ro'],
+      index_permissions: [
+        {
+          index_patterns: [
+            'wazuh-findings-v5-*',
+            '.ds-wazuh-findings-v5-*',
+            'wazuh-states-vulnerabilities*',
+            'wazuh-states-sca*'
+          ],
+          allowed_actions: ['read', 'search']
+        }
+      ]
+    };
+    securityRolesMapping.custom_mappings.pentest_purple_auditor = {
+      backend_roles: ['pentest_auditor'],
+      hosts: [],
+      users: ['pentest_auditor']
+    };
+  }
+
+  files['api/indexer/security-roles.json'] = prettyJson({ roles: securityRoles });
+  files['api/indexer/security-roles-mapping.json'] = prettyJson(securityRolesMapping);
+
+  // 1. Dynamiczne ustawienia klastra Wazuh Indexer 5.0 (PUT /_cluster/settings)
+  //    UWAGA: sync_interval w Wazuh 5.0 przyjmuje liczbę całkowitą minut (Integer).
   const persistentSettings = {
-    'plugins.content_manager.catalog.sync_interval': `${ctiMins}m`,
-    'plugins.content_manager.catalog.create_detectors': true,
-    'plugins.content_manager.security_analytics.detector_interval': `${detectorMins}m`
+    'plugins.content_manager.catalog.sync_interval': ctiMins,
+    'plugins.content_manager.telemetry.enabled': !a.dashboard_disable_telemetry_banners,
+    'plugins.alerting.monitor.max_monitors': 50,
+    'plugins.security_analytics.max_detectors': 25
   };
   if (a.active_response_enabled) {
     persistentSettings['plugins.notifications.max_active_responses'] = Number(a.max_active_responses_limit) || 20;
+  }
+  if (a.enable_alert_notifications && a.notification_channel_type !== 'smtp_email') {
+    // Zezwolenie na wewnętrzne serwery SOAR w sieciach prywatnych RFC1918 przy utrzymaniu blokady loopback/IMDS SSRF
+    persistentSettings['opensearch.notifications.core.http.host_deny_list'] = [
+      '127.0.0.0/8',
+      '169.254.0.0/16',
+      '::1/128',
+      'fe80::/10'
+    ];
   }
 
   files['api/indexer/cluster-settings.json'] = prettyJson({
@@ -280,8 +394,6 @@ function buildIndexerApiPayloads(a) {
   });
 
   // 6. Monitory korelacyjne OpenSearch Alerting (per-bucket monitors na wazuh-findings-v5-*)
-  const triggerSeverity = String(a.notification_min_severity || '2');
-
   if (a.enable_correlation_bruteforce_success) {
     const failedThreshold = Number(a.bruteforce_failed_threshold) || 5;
     const windowMins = Number(a.bruteforce_window_minutes) || 10;
@@ -366,7 +478,7 @@ function buildIndexerApiPayloads(a) {
               },
               gap_policy: 'skip'
             },
-            actions: []
+            actions: buildNotificationActions(a, '1')
           }
         }
       ]
@@ -414,9 +526,7 @@ function buildIndexerApiPayloads(a) {
               aggregations: {
                 by_source_ip: {
                   composite: {
-                    sources: [
-                      { source_ip: { terms: { field: 'source.ip' } } }
-                    ]
+                    sources: [{ source_ip: { terms: { field: 'source.ip' } } }]
                   },
                   aggs: {
                     unique_users: {
@@ -433,7 +543,7 @@ function buildIndexerApiPayloads(a) {
         {
           bucket_level_trigger: {
             name: 'Wykryto rozproszone odgadywanie haseł (Password Spraying)',
-            severity: triggerSeverity,
+            severity: '2',
             condition: {
               buckets_path: {
                 unique_users: 'unique_users'
@@ -445,7 +555,7 @@ function buildIndexerApiPayloads(a) {
               },
               gap_policy: 'skip'
             },
-            actions: []
+            actions: buildNotificationActions(a, '2')
           }
         }
       ]
@@ -493,9 +603,7 @@ function buildIndexerApiPayloads(a) {
               aggregations: {
                 by_agent: {
                   composite: {
-                    sources: [
-                      { agent_name: { terms: { field: 'wazuh.agent.name' } } }
-                    ]
+                    sources: [{ agent_name: { terms: { field: 'wazuh.agent.name' } } }]
                   },
                   aggs: {
                     fim_changes: {
@@ -524,108 +632,238 @@ function buildIndexerApiPayloads(a) {
               },
               gap_policy: 'skip'
             },
-            actions: []
+            actions: buildNotificationActions(a, '1')
           }
         }
       ]
     });
   }
 
-  // 7. Konfiguracja Active Response Monitor w modelu Wazuh 5.0 (wazuh-active-responses)
+  // 7. Kanały Active Response (POST /_plugins/_notifications/configs z config_type: "active_response")
+  //    oraz monitor wyzwalający doc_level_monitor z wymaganym szablonem {{ctx.alerts.0.related_doc_ids}}
   if (a.active_response_enabled) {
-    files['api/indexer/monitor-active-response-trigger.json'] = prettyJson({
-      active_response_definition: {
-        name: 'pentest_block_attacker_ip',
-        description: 'Stateful blokada źródłowego IP atakującego z ochroną whitelisty',
-        executable: 'custom-block-attacker-ip.py',
-        type: 'stateful',
-        stateful_timeout: Number(a.active_response_block_ip_timeout_sec) || 600,
-        location: 'local',
-        extra_arguments: null
-      },
-      active_response_monitor: {
-        name: 'pentest_active_response_monitor',
-        monitor_type: 'active_response_monitor',
-        index: 'wazuh-findings-v5-*',
-        interval_minutes: 1,
-        extraction_query: {
-          description: 'Wyzwalanie Active Response dla krytycznych ataków webowych oraz brute-force',
-          queries: [
-            {
-              name: 'web_exploit_finding',
-              query: 'wazuh.rule.tags:attack.t1190 AND wazuh.rule.level:(high OR critical)',
-              tags: ['ar_block_ip']
-            },
-            {
-              name: 'revshell_finding',
-              query: 'wazuh.rule.tags:attack.t1059.004 AND wazuh.rule.level:critical',
-              tags: ['ar_quarantine']
-            }
-          ]
-        },
-        trigger: {
-          name: 'ar_immediate_block_trigger',
-          severity: '1',
-          condition: 'query[tag=ar_block_ip]',
-          action_name: 'run_pentest_block_attacker_ip',
-          active_response: 'pentest_block_attacker_ip'
+    const arTimeout = Number(a.active_response_block_ip_timeout_sec) || 600;
+    const blockChannelId = `ar-block-ip-${a.deployment_env_name}`;
+    const quarantineChannelId = `ar-quarantine-host-${a.deployment_env_name}`;
+
+    const arChannels = [
+      {
+        config_id: blockChannelId,
+        config: {
+          name: 'pentest_block_attacker_ip',
+          description: 'Stateful blokada źródłowego IP atakującego z ochroną whitelisty',
+          config_type: 'active_response',
+          is_enabled: true,
+          active_response: {
+            executable: 'custom-block-attacker-ip.py',
+            extra_arguments: null,
+            location: 'local',
+            agent_id: null,
+            type: 'stateful',
+            stateful_timeout: arTimeout
+          }
         }
       }
+    ];
+
+    const docQueries = [
+      {
+        id: 'ar_web_or_bruteforce_ip',
+        name: 'web_exploit_or_bruteforce',
+        query: 'wazuh.rule.tags:(attack.t1190 OR attack.t1110) AND wazuh.rule.level:(high OR critical)',
+        tags: ['ar_block_ip']
+      }
+    ];
+
+    const docTriggers = [
+      {
+        document_level_trigger: {
+          id: 'trigger_ar_block_ip',
+          name: 'Blokada źródłowego IP atakującego (stateful)',
+          severity: '1',
+          condition: {
+            script: {
+              source: 'query[tag=ar_block_ip]',
+              lang: 'painless'
+            }
+          },
+          actions: [
+            {
+              id: 'action_ar_block_ip',
+              name: 'Uruchom custom-block-attacker-ip.py',
+              destination_id: blockChannelId,
+              subject_template: {
+                source: 'Wazuh 5.0 Active Response Block IP',
+                lang: 'mustache'
+              },
+              message_template: {
+                source: '{{ctx.alerts.0.related_doc_ids}}',
+                lang: 'mustache'
+              },
+              throttle_enabled: false
+            }
+          ]
+        }
+      }
+    ];
+
+    if (a.active_response_host_quarantine) {
+      arChannels.push({
+        config_id: quarantineChannelId,
+        config: {
+          name: 'pentest_quarantine_host',
+          description: 'Stateful kwarantanna sieciowa skompromitowanego hosta Linux z zachowaniem kanału 1517',
+          config_type: 'active_response',
+          is_enabled: true,
+          active_response: {
+            executable: 'custom-quarantine-host.py',
+            extra_arguments: null,
+            location: 'local',
+            agent_id: null,
+            type: 'stateful',
+            stateful_timeout: arTimeout
+          }
+        }
+      });
+
+      docQueries.push({
+        id: 'ar_revshell_quarantine',
+        name: 'revshell_critical_finding',
+        query: 'wazuh.rule.tags:attack.t1059.004 AND wazuh.rule.level:critical',
+        tags: ['ar_quarantine']
+      });
+
+      docTriggers.push({
+        document_level_trigger: {
+          id: 'trigger_ar_quarantine',
+          name: 'Izolacja sieciowa skompromitowanego hosta (Reverse Shell)',
+          severity: '1',
+          condition: {
+            script: {
+              source: 'query[tag=ar_quarantine]',
+              lang: 'painless'
+            }
+          },
+          actions: [
+            {
+              id: 'action_ar_quarantine',
+              name: 'Uruchom custom-quarantine-host.py',
+              destination_id: quarantineChannelId,
+              subject_template: {
+                source: 'Wazuh 5.0 Active Response Host Quarantine',
+                lang: 'mustache'
+              },
+              message_template: {
+                source: '{{ctx.alerts.0.related_doc_ids}}',
+                lang: 'mustache'
+              },
+              throttle_enabled: false
+            }
+          ]
+        }
+      });
+    }
+
+    files['api/indexer/active-response-channels.json'] = prettyJson({ channels: arChannels });
+    files['api/indexer/monitor-active-response-trigger.json'] = prettyJson({
+      type: 'monitor',
+      monitor_type: 'doc_level_monitor',
+      name: `[Pentest] Active Response Monitor (${a.deployment_env_name})`,
+      enabled: true,
+      schedule: {
+        period: {
+          interval: 1,
+          unit: 'MINUTES'
+        }
+      },
+      inputs: [
+        {
+          doc_level_input: {
+            description: 'Ewaluacja nowych rekordów wazuh-findings-v5-* pod kątem automatycznej reakcji Active Response',
+            indices: ['wazuh-findings-v5-*'],
+            queries: docQueries
+          }
+        }
+      ],
+      triggers: docTriggers
     });
   }
 
-  // 8. Kanał OpenSearch Notifications (/_plugins/_notifications/configs)
+  // 8. Kanał OpenSearch Notifications (POST /_plugins/_notifications/configs)
   if (a.enable_alert_notifications) {
     const chanType = a.notification_channel_type || 'webhook_soar';
     let configPayload;
 
     if (chanType === 'smtp_email') {
+      const smtpHostRaw = String(a.notification_target_endpoint || 'smtp.lab.internal').replace(/^https?:\/\//, '').split('/')[0];
+      const [smtpHost, smtpPortStr] = smtpHostRaw.split(':');
       configPayload = {
-        config_id: `soc-alert-channel-${a.deployment_env_name}`,
-        config: {
-          name: `SOC SMTP Alert Channel (${a.deployment_env_name})`,
-          description: 'Kanał powiadomień e-mail TLS dla krytycznych alertów pentestowych',
-          config_type: 'email',
-          is_enabled: true,
-          email: {
-            email_account_id: 'soc_smtp_account',
-            recipient_list: [{ recipient: 'soc-alerts@lab.internal' }]
+        sender_account: {
+          config_id: `soc-smtp-sender-${a.deployment_env_name}`,
+          config: {
+            name: `SOC SMTP TLS Sender (${a.deployment_env_name})`,
+            description: 'Konto nadawcze SMTP z szyfrowaniem STARTTLS (poświadczenia w opensearch-keystore wg SECRETS.md)',
+            config_type: 'smtp_account',
+            is_enabled: true,
+            smtp_account: {
+              host: smtpHost || 'smtp.lab.internal',
+              port: Number(smtpPortStr) || 587,
+              method: 'start_tls',
+              from_address: `wazuh-alerts@${a.host_fqdn}`
+            }
+          }
+        },
+        channel: {
+          config_id: `soc-alert-channel-${a.deployment_env_name}`,
+          config: {
+            name: `SOC SMTP Alert Channel (${a.deployment_env_name})`,
+            description: 'Kanał powiadomień e-mail TLS dla krytycznych alertów pentestowych',
+            config_type: 'email',
+            is_enabled: true,
+            email: {
+              email_account_id: `soc-smtp-sender-${a.deployment_env_name}`,
+              recipient_list: [{ recipient: `soc-alerts@${a.host_fqdn}` }]
+            }
           }
         }
       };
     } else if (chanType === 'slack_teams') {
       configPayload = {
-        config_id: `soc-alert-channel-${a.deployment_env_name}`,
-        config: {
-          name: `SOC Chat Webhook (${a.deployment_env_name})`,
-          description: 'Kanał Slack / Microsoft Teams dla alertów o ważności 1–2',
-          config_type: 'webhook',
-          is_enabled: true,
-          webhook: {
-            url: `${a.notification_target_endpoint}`,
-            header_params: {
-              'Content-Type': 'application/json',
-              Authorization: 'Bearer __WEBHOOK_SECRET_INJECTED_AT_DEPLOY_TIME__'
-            },
-            method: 'POST'
+        channel: {
+          config_id: `soc-alert-channel-${a.deployment_env_name}`,
+          config: {
+            name: `SOC Chat Webhook (${a.deployment_env_name})`,
+            description: 'Kanał Slack / Microsoft Teams dla alertów incydentowych',
+            config_type: 'webhook',
+            is_enabled: true,
+            webhook: {
+              url: `${a.notification_target_endpoint}`,
+              header_params: {
+                'Content-Type': 'application/json',
+                Authorization: 'Bearer __WEBHOOK_SECRET_INJECTED_AT_DEPLOY_TIME__'
+              },
+              method: 'POST'
+            }
           }
         }
       };
     } else {
       configPayload = {
-        config_id: `soc-alert-channel-${a.deployment_env_name}`,
-        config: {
-          name: `SOAR / Incident Response Webhook (${a.deployment_env_name})`,
-          description: 'Integracja HTTPS z platformą SOAR (Shuffle / TheHive / Jira)',
-          config_type: 'webhook',
-          is_enabled: true,
-          webhook: {
-            url: `${a.notification_target_endpoint}`,
-            header_params: {
-              'Content-Type': 'application/json',
-              'X-SOAR-Token': '__WEBHOOK_SECRET_INJECTED_AT_DEPLOY_TIME__'
-            },
-            method: 'POST'
+        channel: {
+          config_id: `soc-alert-channel-${a.deployment_env_name}`,
+          config: {
+            name: `SOAR / Incident Response Webhook (${a.deployment_env_name})`,
+            description: 'Integracja HTTPS z platformą SOAR (Shuffle / TheHive / Jira)',
+            config_type: 'webhook',
+            is_enabled: true,
+            webhook: {
+              url: `${a.notification_target_endpoint}`,
+              header_params: {
+                'Content-Type': 'application/json',
+                'X-SOAR-Token': '__WEBHOOK_SECRET_INJECTED_AT_DEPLOY_TIME__'
+              },
+              method: 'POST'
+            }
           }
         }
       };

@@ -149,8 +149,12 @@
       `;
 
       const rowsHtml = secQuestions
-        .map(
-          (q) => `
+        .map((q) => {
+          const useSpanLabel = q.type === 'boolean' || q.type === 'multiselect';
+          const labelHtml = useSpanLabel
+            ? `<span class="q-label" id="label-${q.id}">${escapeHtml(q.label)}</span>`
+            : `<label class="q-label" id="label-${q.id}" for="input-${q.id}">${escapeHtml(q.label)}</label>`;
+          return `
           <div class="question-row" id="q-row-${q.id}" data-qid="${q.id}">
             <div class="q-info">
               <div class="q-meta">
@@ -159,7 +163,7 @@
                 <span class="badge-target">${escapeHtml(q.target)}</span>
                 <span class="badge-modified hidden" id="mod-badge-${q.id}">Zmieniono</span>
               </div>
-              <label class="q-label" id="label-${q.id}" for="input-${q.id}">${escapeHtml(q.label)}</label>
+              ${labelHtml}
               <p class="q-hint">${escapeHtml(q.hint)}</p>
             </div>
             <div class="q-control-wrap">
@@ -169,8 +173,8 @@
               <button type="button" class="reset-micro hidden" id="reset-btn-${q.id}" data-q-reset="${q.id}">Przywróć secure-by-default</button>
             </div>
           </div>
-        `
-        )
+        `;
+        })
         .join('');
 
       sectionsHtml += `
@@ -532,6 +536,29 @@
       document.getElementById('issueops-modal').classList.remove('is-open');
     });
 
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') {
+        const modal = document.getElementById('issueops-modal');
+        if (modal && modal.classList.contains('is-open')) {
+          modal.classList.remove('is-open');
+        }
+      }
+    });
+
+    document.getElementById('validation-panel').addEventListener('click', (e) => {
+      const jump = e.target.closest('.validation-jump');
+      if (!jump) return;
+      const targetId = (jump.getAttribute('href') || '').replace(/^#/, '');
+      const targetEl = targetId ? document.getElementById(targetId) : null;
+      if (targetEl && targetEl.classList.contains('hidden')) {
+        filterState = { query: '', priority: 'all', onlyModified: false };
+        document.getElementById('search-filter-input').value = '';
+        document.getElementById('priority-filter-select').value = 'all';
+        document.getElementById('modified-only-checkbox').checked = false;
+        refreshVisibilityAndMetrics();
+      }
+    });
+
     document.getElementById('btn-copy-payload').addEventListener('click', async () => {
       const preview = document.getElementById('issueops-payload-preview');
       try {
@@ -549,6 +576,24 @@
         e.currentTarget.classList.remove('is-open');
       }
     });
+
+    if (typeof IntersectionObserver === 'function') {
+      const observer = new IntersectionObserver(
+        (entries) => {
+          for (const entry of entries) {
+            if (entry.isIntersecting) {
+              const secId = entry.target.getAttribute('data-sec-id');
+              document.querySelectorAll('.nav-link').forEach((lnk) => {
+                lnk.classList.toggle('active', lnk.id === `nav-${secId}`);
+              });
+              break;
+            }
+          }
+        },
+        { rootMargin: '-18% 0px -68% 0px', threshold: 0 }
+      );
+      document.querySelectorAll('.section-block').forEach((secEl) => observer.observe(secEl));
+    }
   }
 
   buildInitialDom();
