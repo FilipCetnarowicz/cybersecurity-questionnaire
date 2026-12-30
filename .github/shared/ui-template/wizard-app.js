@@ -131,6 +131,67 @@
     return `<input type="text" id="${inputId}" class="control-input" data-q-input="${q.id}" value="${escapeHtml(val)}" placeholder="${escapeHtml(q.placeholder || '')}">`;
   }
 
+  function getMoreInfo(q) {
+    if (q.moreInfo) return q.moreInfo;
+    if (typeof QUESTION_MORE_INFO !== 'undefined' && QUESTION_MORE_INFO && QUESTION_MORE_INFO[q.id]) {
+      return QUESTION_MORE_INFO[q.id];
+    }
+    return null;
+  }
+
+  function getMoreSearchText(info) {
+    if (!info) return '';
+    if (typeof info === 'string') return info;
+    return `${info.what || ''} ${info.why || ''} ${info.tip || ''}`;
+  }
+
+  function renderMoreHtml(q) {
+    const info = getMoreInfo(q);
+    if (!info) return { btnHtml: '', boxHtml: '' };
+
+    const btnHtml = ` <button type="button" class="btn-more" id="more-btn-${q.id}" data-q-more="${q.id}" aria-expanded="false" aria-controls="more-box-${q.id}" title="Pokaż prostsze i szersze wyjaśnienie">MORE <span class="btn-more-chevron" aria-hidden="true">▾</span></button>`;
+
+    let innerHtml = '';
+    if (typeof info === 'string') {
+      innerHtml = `<p class="q-more-item">${escapeHtml(info)}</p>`;
+    } else {
+      if (info.what) {
+        innerHtml += `<p class="q-more-item"><span class="q-more-tag">O co chodzi:</span> ${escapeHtml(info.what)}</p>`;
+      }
+      if (info.why) {
+        innerHtml += `<p class="q-more-item"><span class="q-more-tag">Dlaczego to ważne:</span> ${escapeHtml(info.why)}</p>`;
+      }
+      if (info.tip) {
+        innerHtml += `<p class="q-more-item"><span class="q-more-tag q-more-tag-tip">Jak zdecydować:</span> ${escapeHtml(info.tip)}</p>`;
+      }
+    }
+
+    const boxHtml = `
+      <div class="q-more-box hidden" id="more-box-${q.id}" role="region" aria-labelledby="more-btn-${q.id}">
+        ${innerHtml}
+      </div>
+    `;
+    return { btnHtml, boxHtml };
+  }
+
+  function setMoreExpanded(qid, expanded) {
+    const btn = document.getElementById(`more-btn-${qid}`);
+    const box = document.getElementById(`more-box-${qid}`);
+    if (!btn || !box) return;
+    btn.classList.toggle('is-open', expanded);
+    btn.setAttribute('aria-expanded', expanded ? 'true' : 'false');
+    box.classList.toggle('hidden', !expanded);
+  }
+
+  function syncToggleAllMoreButton() {
+    const toggleBtn = document.getElementById('btn-toggle-all-more');
+    if (!toggleBtn) return;
+    const allMoreBtns = Array.from(document.querySelectorAll('.btn-more'));
+    const allOpen = allMoreBtns.length > 0 && allMoreBtns.every((b) => b.classList.contains('is-open'));
+    toggleBtn.setAttribute('aria-pressed', allOpen ? 'true' : 'false');
+    toggleBtn.textContent = allOpen ? 'Zwiń wszystkie MORE' : 'Rozwiń wszystkie MORE';
+  }
+
   function buildInitialDom() {
     const sectionsContainer = document.getElementById('sections-container');
     const navList = document.getElementById('section-nav-list');
@@ -154,6 +215,7 @@
           const labelHtml = useSpanLabel
             ? `<span class="q-label" id="label-${q.id}">${escapeHtml(q.label)}</span>`
             : `<label class="q-label" id="label-${q.id}" for="input-${q.id}">${escapeHtml(q.label)}</label>`;
+          const { btnHtml, boxHtml } = renderMoreHtml(q);
           return `
           <div class="question-row" id="q-row-${q.id}" data-qid="${q.id}">
             <div class="q-info">
@@ -164,7 +226,8 @@
                 <span class="badge-modified hidden" id="mod-badge-${q.id}">Zmieniono</span>
               </div>
               ${labelHtml}
-              <p class="q-hint">${escapeHtml(q.hint)}</p>
+              <p class="q-hint">${escapeHtml(q.hint)}${btnHtml}</p>
+              ${boxHtml}
             </div>
             <div class="q-control-wrap">
               <div id="ctrl-mount-${q.id}">
@@ -236,7 +299,8 @@
           filterMatch = modified;
         }
         if (filterMatch && query) {
-          const hay = `${q.code} ${q.id} ${q.label} ${q.hint} ${q.target}`.toLowerCase();
+          const moreHay = getMoreSearchText(getMoreInfo(q));
+          const hay = `${q.code} ${q.id} ${q.label} ${q.hint} ${q.target} ${moreHay}`.toLowerCase();
           filterMatch = hay.includes(query);
         }
 
@@ -400,6 +464,15 @@
         return;
       }
 
+      const moreBtn = e.target.closest('[data-q-more]');
+      if (moreBtn) {
+        const qid = moreBtn.getAttribute('data-q-more');
+        const nextExpanded = !moreBtn.classList.contains('is-open');
+        setMoreExpanded(qid, nextExpanded);
+        syncToggleAllMoreButton();
+        return;
+      }
+
       const resetBtn = e.target.closest('[data-q-reset]');
       if (resetBtn) {
         const qid = resetBtn.getAttribute('data-q-reset');
@@ -456,6 +529,17 @@
       filterState.onlyModified = e.target.checked;
       refreshVisibilityAndMetrics();
     });
+
+    const toggleAllMoreBtn = document.getElementById('btn-toggle-all-more');
+    if (toggleAllMoreBtn) {
+      toggleAllMoreBtn.addEventListener('click', () => {
+        const shouldOpen = toggleAllMoreBtn.getAttribute('aria-pressed') !== 'true';
+        for (const q of QUESTIONS) {
+          setMoreExpanded(q.id, shouldOpen);
+        }
+        syncToggleAllMoreButton();
+      });
+    }
 
     document.getElementById('btn-theme-toggle').addEventListener('click', () => {
       const cur = document.documentElement.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';

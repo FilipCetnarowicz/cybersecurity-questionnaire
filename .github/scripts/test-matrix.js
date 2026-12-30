@@ -19,10 +19,11 @@ const { execFileSync } = require('node:child_process');
 
 const repoRoot = path.resolve(__dirname, '../..');
 const { QUESTIONS, isQuestionVisible, getDefaultAnswers } = require('../generators/wazuh/questions');
+const { QUESTION_MORE_INFO } = require('../generators/wazuh/more-info');
 const { validateAnswers } = require('../generators/wazuh/validators');
 const { encodeAnswersPayload, parseIssueBodyPayload } = require('../shared/payload-codec');
 
-console.log('=== [Test 1] Katalog pytań Wazuh 5.0 (zakres 100–200, unikalność, 100% pokrycia w kodzie, zero 4.x) ===');
+console.log('=== [Test 1] Katalog pytań Wazuh 5.0 (zakres 100–200, unikalność, 100% pokrycia w kodzie i opisach MORE, zero 4.x) ===');
 assert(QUESTIONS.length >= 100 && QUESTIONS.length <= 200, `Liczba pytań (${QUESTIONS.length}) poza zakresem 100–200`);
 
 const generatorSources = [
@@ -51,8 +52,21 @@ for (const q of QUESTIONS) {
     generatorSources.includes(q.id),
     `Martwe pytanie bez pokrycia w modułach generatora lub walidatorze: ${q.code} (${q.id})`
   );
+
+  const more = QUESTION_MORE_INFO[q.id];
+  assert(more && typeof more === 'object', `Brak rozszerzonego opisu MORE dla pytania ${q.code} (${q.id})`);
+  assert(
+    typeof more.what === 'string' && more.what.trim().length >= 40 &&
+    typeof more.why === 'string' && more.why.trim().length >= 40 &&
+    typeof more.tip === 'string' && more.tip.trim().length >= 25,
+    `Niekompletny lub zbyt krótki opis MORE (what/why/tip) dla ${q.code} (${q.id})`
+  );
+  assert(!/4\.x/i.test(`${more.what} ${more.why} ${more.tip}`), `Niedozwolone odniesienie do 4.x w opisie MORE dla ${q.code}`);
 }
-console.log(`[OK] Katalog zawiera ${QUESTIONS.length} unikalnych pytań — 100% pokrycia w generatorze, 0 martwych pytań.`);
+for (const moreKey of Object.keys(QUESTION_MORE_INFO)) {
+  assert(seenIds.has(moreKey), `Osierocony klucz w more-info.js nieodpowiadający żadnemu pytaniu: ${moreKey}`);
+}
+console.log(`[OK] Katalog zawiera ${QUESTIONS.length} unikalnych pytań — 100% pokrycia w generatorze i 100% prostych opisów MORE, 0 martwych pytań.`);
 
 console.log('=== [Test 2] Wielopoziomowe łańcuchy widoczności warunkowej showIf ===');
 const chainAnswers = {

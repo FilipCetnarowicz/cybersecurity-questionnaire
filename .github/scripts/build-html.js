@@ -43,6 +43,10 @@ function buildHtmlForTool(repoRoot, toolSlug) {
   const css = fs.readFileSync(path.join(repoRoot, '.github', 'shared', 'ui-template', 'styles.css'), 'utf8');
   const wizardJs = fs.readFileSync(path.join(repoRoot, '.github', 'shared', 'ui-template', 'wizard-app.js'), 'utf8');
   const questionsJs = fs.readFileSync(path.join(repoRoot, '.github', 'generators', toolSlug, 'questions.js'), 'utf8');
+  const moreInfoPath = path.join(repoRoot, '.github', 'generators', toolSlug, 'more-info.js');
+  const moreInfoJs = fs.existsSync(moreInfoPath)
+    ? fs.readFileSync(moreInfoPath, 'utf8')
+    : 'const QUESTION_MORE_INFO = {};';
   const validatorsJs = fs.readFileSync(path.join(repoRoot, '.github', 'generators', toolSlug, 'validators.js'), 'utf8');
 
   return `<!DOCTYPE html>
@@ -112,7 +116,7 @@ ${css}
 
     <main class="main-sheet">
       <div class="filter-bar" role="search">
-        <input type="search" id="search-filter-input" class="search-input" placeholder="Szukaj po kodzie (np. Q021), parametrze (remoted, Sysmon, MLKEM, 1517, ISM) lub pliku docelowym...">
+        <input type="search" id="search-filter-input" class="search-input" placeholder="Szukaj po kodzie (np. Q021), parametrze (remoted, Sysmon, MLKEM, 1517, ISM) lub prostym opisie...">
         <select id="priority-filter-select" class="filter-select" aria-label="Filtruj według priorytetu">
           <option value="all">Wszystkie priorytety (P1–P5)</option>
           <option value="1">Tylko P1 — Krytyczne</option>
@@ -121,10 +125,11 @@ ${css}
           <option value="4">Tylko P4 — Średnie</option>
           <option value="5">Tylko P5 — Operacyjne</option>
         </select>
-        <label class="checkbox-inline" for="modified-only-checkbox">
+        <label class="checkbox-inline" for="modified-only-checkbox" title="Pokaż wyłącznie pytania zmienione względem domyślnego profilu secure-by-default">
           <input type="checkbox" id="modified-only-checkbox">
-          <span>Tylko zmienione względem secure-by-default</span>
+          <span>Tylko zmienione</span>
         </label>
+        <button type="button" class="btn btn-more-all" id="btn-toggle-all-more" aria-pressed="false" title="Rozwiń lub zwiń wszystkie proste opisy MORE w kwestionariuszu">Rozwiń wszystkie MORE</button>
       </div>
 
       <div class="validation-panel is-ok" id="validation-panel" role="status" aria-live="polite"></div>
@@ -156,6 +161,8 @@ ${css}
 window.QUESTIONNAIRE_META = ${JSON.stringify(meta, null, 2)};
 
 ${sanitizeInlineScript(questionsJs)}
+
+${sanitizeInlineScript(moreInfoJs)}
 
 ${sanitizeInlineScript(validatorsJs)}
 
